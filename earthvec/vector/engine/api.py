@@ -1,7 +1,7 @@
 import cv2
 import torch
 import numpy as np
-from .utils import prepare_image, group_points_func, restore_group_points, interpolate_polygon_by_distance, compute_polygon_angles, counter2polygon
+from .utils import prepare_image, group_points_func, restore_group_points, interpolate_polygon_by_distance, compute_polygon_angles
 
 
 def vector_predict_api(

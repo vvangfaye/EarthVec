@@ -7,6 +7,7 @@ for plain images (PNG/JPG/BMP...), which then carry an identity-free :class:`Geo
 from __future__ import annotations
 
 import os
+import warnings
 from typing import Any, Optional, Sequence, Tuple
 
 import numpy as np
@@ -52,13 +53,22 @@ class RasterReader:
         if not os.path.exists(self.path):
             raise FileNotFoundError(self.path)
         ext = os.path.splitext(self.path)[1].lower()
-        self._use_rasterio = _has_rasterio() and ext not in _PLAIN_EXT
+        self._use_rasterio = _has_rasterio()
         self._ds = None
         self._array: Optional[np.ndarray] = None
         if self._use_rasterio:
             import rasterio
+            from rasterio.errors import NotGeoreferencedWarning, RasterioIOError
 
-            self._ds = rasterio.open(self.path)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", NotGeoreferencedWarning)
+                    self._ds = rasterio.open(self.path)
+            except RasterioIOError:
+                if ext not in _PLAIN_EXT:
+                    raise
+                self._use_rasterio = False
+        if self._use_rasterio:
             count = self._ds.count
             self.bands = list(bands) if bands else list(range(1, min(3, count) + 1))
             self.meta = GeoMeta(

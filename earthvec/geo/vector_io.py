@@ -95,7 +95,9 @@ def save_vectors(
         kwargs["layer"] = layer
     if len(gdf) == 0:
         # Fiona needs a geometry type to create an empty layer.
-        kwargs["schema"] = {"geometry": "Polygon", "properties": {"category_id": "int", "score": "float", "kind": "str"}}
+        category_column = "cat_id" if fmt == "shp" else "category_id"
+        kwargs["engine"] = "fiona"
+        kwargs["schema"] = {"geometry": "Polygon", "properties": {category_column: "int", "score": "float", "kind": "str"}}
         gdf = gdf.set_geometry(gdf.geometry)
     gdf.to_file(path, **kwargs)
     return path

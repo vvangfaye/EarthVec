@@ -35,6 +35,33 @@ def test_raster_window_and_meta(tmp_path, geo_scene):
     assert img.shape == (32, 32, 3) and meta.transform is None and (img == geo_scene["image"][:32, :32]).all()
 
 
+@pytest.mark.parametrize("ext, world_ext", [("jpg", "jgw"), ("png", "pgw")])
+def test_plain_raster_streams_and_preserves_worldfile(tmp_path, ext, world_ext):
+    from affine import Affine
+
+    path = write_raster(str(tmp_path / f"image.{ext}"), np.full((32, 40, 3), 127, np.uint8))
+    (tmp_path / f"image.{world_ext}").write_text("0.25\n0\n0\n-0.25\n100\n200\n")
+    with RasterReader(path) as reader:
+        assert reader._array is None
+        assert reader.meta.transform == Affine(0.25, 0, 99.875, 0, -0.25, 200.125)
+        assert reader.meta.crs is None
+        assert reader.meta.gsd == pytest.approx(0.25)
+        window = reader.read_window(-3, -2, 12, 10, fill_value=19)
+        assert window.shape == (10, 12, 3)
+        assert (window[:2] == 19).all()
+        assert (window[:, :3] == 19).all()
+        assert (window[2:, 3:] == 127).all()
+
+
+def test_plain_raster_without_rasterio(tmp_path, monkeypatch):
+    monkeypatch.setattr("earthvec.geo.raster._has_rasterio", lambda: False)
+    image = np.full((12, 10, 3), 127, np.uint8)
+    path = write_raster(str(tmp_path / "image.png"), image)
+    with RasterReader(path) as reader:
+        assert reader.meta.transform is None
+        assert np.array_equal(reader.read(), image)
+
+
 def test_normalize_modes():
     img = (np.random.rand(8, 8, 3) * 65535).astype(np.uint16)
     for mode in ("imagenet", "minmax", "percentile"):
@@ -56,6 +83,22 @@ def test_vector_io_roundtrip(tmp_path, geo_scene, ext):
     for a, b in zip(px, vc):
         assert a.geometry.symmetric_difference(b.geometry).area < 1e-3
         assert a.score == pytest.approx(0.8)
+
+
+@pytest.mark.parametrize("ext", ["gpkg", "shp"])
+def test_empty_vector_io_with_pyogrio_default(tmp_path, geo_scene, ext):
+    import geopandas as gpd
+
+    previous_engine = gpd.options.io_engine
+    gpd.options.io_engine = "pyogrio"
+    try:
+        vectors = VectorCollection([], geo_scene["meta"]).to_geo()
+        path = vectors.save(str(tmp_path / f"empty.{ext}"))
+    finally:
+        gpd.options.io_engine = previous_engine
+    loaded = load_vectors(path)
+    assert len(loaded) == 0
+    assert loaded.meta.crs_string() == "EPSG:32650"
 
 
 def test_coco_io(tmp_path):

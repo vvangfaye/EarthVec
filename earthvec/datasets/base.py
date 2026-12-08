@@ -289,7 +289,7 @@ def mask_to_vectors(mask: np.ndarray, meta: Optional[GeoMeta] = None, min_area: 
     label value as ``category_id``.
     """
     values = [int(v) for v in np.unique(mask) if v != 0]
-    binary = len(values) <= 1
+    binary = len(values) <= 1 and all(v in (1, 255) for v in values)
     feats = []
     for v in values:
         for p in mask_to_polygons(mask == v, 0.5, min_area):

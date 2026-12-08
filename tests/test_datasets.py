@@ -31,6 +31,34 @@ from earthvec.geo import save_coco
 from earthvec.postprocess import rasterize_polygons
 
 
+@pytest.mark.parametrize("value, category", [(1, 1), (255, 1), (2, 2), (7, 7)])
+@pytest.mark.parametrize("with_background", [True, False])
+def test_mask_to_vectors_single_class(value, category, with_background):
+    mask = np.full((16, 16), value, np.uint8)
+    if with_background:
+        mask[:4] = 0
+    vectors = mask_to_vectors(mask)
+    assert len(vectors) == 1
+    assert vectors[0].category_id == category
+    assert vectors[0].geometry.area == int((mask != 0).sum())
+
+
+def test_tiled_single_semantic_class_keeps_category(tmp_path):
+    from earthvec.geo import write_raster
+
+    image = np.full((32, 32, 3), 127, np.uint8)
+    mask = np.full((32, 32), 2, np.uint8)
+    image_path = write_raster(str(tmp_path / "image.png"), image)
+    mask_path = write_raster(str(tmp_path / "mask.png"), mask)
+    dataset = TiledRasterVectorDataset(
+        [image_path], label_fn=lambda path, meta: mask_path,
+        tile_size=16, mode="grid", target_encoder={"type": "mask", "binary": False},
+    )
+    batch = next(iter(DataLoader(dataset, batch_size=2, collate_fn=collate_fn)))
+    assert (batch["mask"] == 2).all()
+    assert all(vectors[0].category_id == 2 for vectors in batch["vectors"])
+
+
 def _sample_from_mask(mask):
     img = np.repeat(mask[..., None] * 255, 3, axis=2).astype(np.uint8)
     return {"image": img, "vectors": mask_to_vectors(mask)}

@@ -365,6 +365,26 @@ def test_holitracer_vectorizer_pipeline(use_tracer):
         assert feat.corner_scores is None
 
 
+def test_legacy_vector_api_import(monkeypatch):
+    import importlib.util
+    import sys
+    import types
+    from pathlib import Path
+
+    utils = types.ModuleType("earthvec.vector.engine.utils")
+    for name in (
+        "prepare_image", "group_points_func", "restore_group_points",
+        "interpolate_polygon_by_distance", "compute_polygon_angles",
+    ):
+        setattr(utils, name, lambda *args: None)
+    monkeypatch.setitem(sys.modules, utils.__name__, utils)
+    path = Path(__file__).parents[1] / "earthvec" / "vector" / "engine" / "api.py"
+    spec = importlib.util.spec_from_file_location("earthvec.vector.engine.api", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert callable(module.vector_predict_api)
+
+
 # --------------------------------------------------------------------------- #
 # Legacy checkpoint compatibility
 # --------------------------------------------------------------------------- #
