@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "earthvec"
+version = "0.2.0"
+description = "A PyTorch-native foundation library for remote sensing image vectorization (polygons, lines and road graphs)."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Faye Wang", email = "wangfaye@whu.edu.cn" }]
+requires-python = ">=3.9"
+keywords = ["remote sensing", "vectorization", "polygon", "building extraction", "road network", "GIS", "pytorch"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: GIS",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = [
+    "torch>=1.13",
+    "torchvision>=0.14",
+    "numpy>=1.21",
+    "scipy>=1.7",
+    "shapely>=2.0",
+    "opencv-python-headless>=4.5",
+    "scikit-image>=0.19",
+    "networkx>=2.6",
+    "pyyaml>=5.4",
+    "tqdm>=4.60",
+    "pillow>=8.0",
+]
+
+[project.optional-dependencies]
+geo = ["rasterio>=1.3", "geopandas>=0.12", "pyproj>=3.3", "fiona>=1.8", "rtree>=1.0"]
+deploy = ["onnx>=1.13", "onnxruntime>=1.14", "fastapi>=0.95", "uvicorn>=0.20", "python-multipart>=0.0.6"]
+h5 = ["h5py>=3.0"]
+timm = ["timm>=0.9"]
+docs = ["sphinx>=6", "myst-parser>=1.0", "furo"]
+dev = ["pytest>=7", "ruff>=0.4", "httpx>=0.24"]
+all = ["earthvec[geo,deploy,h5,timm]"]
+
+[project.scripts]
+earthvec = "earthvec.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/vvangfaye/EarthVec"
+Issues = "https://github.com/vvangfaye/EarthVec/issues"
+
+[tool.setuptools.packages.find]
+include = ["earthvec*"]
+
+[tool.setuptools.package-data]
+earthvec = ["deploy/Dockerfile"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = [
+    "ignore::PendingDeprecationWarning",
+    "ignore::DeprecationWarning:rasterio.*",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501", "E731", "E741"]

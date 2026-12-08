@@ -1,0 +1,72 @@
+# HoliTracer (stage-1 context UPerNet + stage-2 VLRAs contour tracer) on GLH-Water.
+# Original benchmark settings: Swin-L, 512 px tiles, multi-scale context factors [1, 5, 10],
+# tracer window length L=32, 4 evolvers, resampling spacing d=50 px, corner threshold 0.1.
+# Legacy stage-1/2 checkpoints load with: load_legacy_holitracer_checkpoint(seg_path, tracer_path)
+model:
+  type: holitracer
+  backbone: swin_l
+  pretrained: true
+  in_channels: 3
+  num_classes: 2
+  use_context: true
+  multiscale_factors: [1, 5, 10]
+  use_tracer: true
+  min_area: 10.0
+  simplify_tolerance: 1.0
+  seg:
+    pool_scales: [1, 2, 3, 6]
+    fpn_dim: 512
+    gcm_heads: 2
+    score_threshold: 0.5
+    loss: {mode: ce, ignore_index: 255}
+  tracer:
+    num_points: 32
+    num_evolve: 4
+    down_ratio: 4
+    crop_size: 512
+    crop_margin: 50
+    d: 50.0
+    simplify_tolerance: 5.0
+    corner_threshold: 0.1
+    min_area: 100.0
+    tracer_batch_size: 32
+    freeze_backbone: true
+    loss:
+      weight_regression: 1.0
+      weight_classification: 1.0
+      weight_angle: 1.0
+      corner_angle: 135.0
+      noncorner_angle: 135.0
+
+data:
+  # For pre-packed HDF5 caches produced by tools/dataset/make_seg_h5.py, use:
+  #   {type: holitracer_h5, path: data/glh_water/h5_file/train.h5, mode: seg}
+  train: {type: glh_water, root: data/glh_water, split: train}
+  val: {type: glh_water, root: data/glh_water, split: val}
+  tile_size: 512
+  normalize: imagenet
+  transforms:
+    - {type: random_flip}
+    - {type: color_jitter}
+
+encoder:
+  # Use `holitracer_seg` for stage-1 training or `holitracer` for joint seg+tracer training.
+  type: holitracer_seg
+  binary: true
+
+train:
+  epochs: 50
+  batch_size: 4
+  lr: 1.0e-5
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+  num_workers: 4
+  seed: 2333
+  early_stopping_patience: 5
+
+infer:
+  tile_size: 512
+  overlap: 128
+  batch_size: 8

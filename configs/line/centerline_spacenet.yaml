@@ -1,0 +1,69 @@
+# CenterlineVec on SpaceNet 3 Road Network Detection (GeoTIFF + GeoJSON centrelines).
+# Predicts centreline probability, period-free orientation (cos 2θ, sin 2θ), and junction heatmap.
+model:
+  type: centerline_vec
+  backbone: resnet34
+  pretrained: false          # set true to load ImageNet pretrained backbone weights
+  in_channels: 3
+  decoder_channels: [256, 128, 64]
+  feat_channels: 64
+  pos_weight: 4.0
+  use_cldice: true
+  cldice_iters: 5
+  junction_loss: focal
+  loss_weights:
+    bce: 1.0
+    dice: 1.0
+    cldice: 0.5
+    direction_l1: 1.0
+    direction_cos: 0.5
+    junction: 1.0
+  postprocess:
+    threshold: 0.5
+    min_area: 16
+    max_hole_area: 32
+    prune_length: 10.0
+    snap_tolerance: 2.0
+    bridge_max_gap: 20.0
+    bridge_max_angle: 30.0
+    bridge_to_edges: true
+    use_direction: true
+    use_junction: true
+    junction_threshold: 0.3
+    junction_snap_radius: 3
+    min_component_length: 10.0
+    simplify_tolerance: 1.0
+
+data:
+  train: {type: spacenet3_roads, root: data/spacenet3, split: train}
+  val: {type: spacenet3_roads, root: data/spacenet3, split: val}
+  tile_size: 512
+  normalize: imagenet
+  transforms:
+    - {type: random_flip}
+    - {type: random_rotate90}
+    - {type: color_jitter}
+
+encoder:
+  type: centerline
+  line_width: 3
+  direction_width: 3
+  junction_sigma: 2.0
+  include_endpoints: true
+  border_margin: 1.0
+
+train:
+  epochs: 80
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+  num_workers: 4
+
+infer:
+  tile_size: 512
+  overlap: 128
+  batch_size: 4
+  snap_distance: 4.0

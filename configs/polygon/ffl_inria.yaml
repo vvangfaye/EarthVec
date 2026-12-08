@@ -1,0 +1,71 @@
+# Frame Field Learning (Girard et al., CVPR 2021) on the Inria Aerial Image Labeling dataset.
+# Plain U-Net backbone (swap to `resnet101` + `pretrained: true` for deeper features) with
+# Active Skeleton Model (`asm`) polygonization for adjacent buildings with shared walls.
+model:
+  type: ffl
+  backbone: unet             # plain FFL U-Net encoder (`base_channels=32`); or `resnet101`
+  pretrained: false
+  in_channels: 3
+  compute_vertex: false
+  compute_crossfield: true
+  polygonize_method: asm     # simple | acm | asm
+  polygonize_params:
+    data_level: 0.5
+    tolerance: 1.0
+    init_method: skeleton
+    spur_length: 4.0
+  seg_threshold: 0.5
+  min_area: 10.0
+  normalize_losses: true
+  norm_batches: 100
+  loss_weights:
+    epoch_thresholds: [0, 5, 10]
+    seg: 10.0
+    crossfield_align: 1.0
+    crossfield_align90: 0.2
+    crossfield_smooth: 0.005
+    seg_interior_crossfield: [0.0, 0.0, 0.2]
+    seg_edge_crossfield: [0.0, 0.0, 0.2]
+    seg_edge_interior: [0.0, 0.0, 0.2]
+  seg_loss_params:
+    bce_coef: 1.0
+    dice_coef: 0.2
+    use_freq: true
+    use_dist: true
+    use_size: true
+    w0: 50.0
+    sigma: 10.0
+
+data:
+  train: {type: inria, root: data/inria, split: train}
+  val: {type: inria, root: data/inria, split: val}
+  tile_size: 512
+  normalize: imagenet
+  transforms:
+    - {type: random_flip}
+    - {type: random_rotate90}
+    - {type: color_jitter}
+
+encoder:
+  type: ffl
+  line_width: 4
+  angle_line_width: 6
+  antialiasing: true
+  remove_border_edges: true
+  return_distances: true
+  return_sizes: true
+
+train:
+  epochs: 50
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+  num_workers: 4
+
+infer:
+  tile_size: 512
+  overlap: 128
+  batch_size: 4

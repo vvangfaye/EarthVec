@@ -1,0 +1,70 @@
+# Frame Field Learning (Girard et al., CVPR 2021) on the CrowdAI Mapping Challenge.
+# Official setting: U-Net-ResNet101 (or plain `unet`), 4-channel frame field (c0, c2),
+# interior + edge segmentation, ACM polygonization.
+model:
+  type: ffl
+  backbone: resnet101        # use `unet` for the plain FFL U-Net or `resnet50` for a lighter encoder
+  pretrained: false          # set true to load ImageNet weights when training
+  in_channels: 3
+  compute_vertex: false
+  compute_crossfield: true
+  polygonize_method: acm     # simple | acm | asm
+  polygonize_params:
+    data_level: 0.5
+    tolerance: 1.0
+    steps: 500
+  seg_threshold: 0.5
+  min_area: 10.0
+  normalize_losses: true
+  norm_batches: 100
+  loss_weights:
+    epoch_thresholds: [0, 5, 10]
+    seg: 10.0
+    crossfield_align: 1.0
+    crossfield_align90: 0.2
+    crossfield_smooth: 0.005
+    seg_interior_crossfield: [0.0, 0.0, 0.2]
+    seg_edge_crossfield: [0.0, 0.0, 0.2]
+    seg_edge_interior: [0.0, 0.0, 0.2]
+  seg_loss_params:
+    bce_coef: 1.0
+    dice_coef: 0.2
+    use_freq: true
+    use_dist: true
+    use_size: true
+    w0: 50.0
+    sigma: 10.0
+
+data:
+  train: {type: crowdai, root: data/crowdai, split: train}
+  val: {type: crowdai, root: data/crowdai, split: val}
+  tile_size: 512
+  normalize: imagenet
+  transforms:
+    - {type: random_flip}
+    - {type: random_rotate90}
+    - {type: color_jitter}
+
+encoder:
+  type: ffl
+  line_width: 4
+  angle_line_width: 6
+  antialiasing: true
+  remove_border_edges: true
+  return_distances: true
+  return_sizes: true
+
+train:
+  epochs: 100
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+  num_workers: 4
+
+infer:
+  tile_size: 512
+  overlap: 128
+  batch_size: 4

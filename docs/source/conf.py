@@ -1,28 +1,41 @@
-# Configuration file for the Sphinx documentation builder.
-#
-# For the full list of built-in configuration values, see the documentation:
-# https://www.sphinx-doc.org/en/master/usage/configuration.html
+# Sphinx configuration for EarthVec documentation.
 
-# -- Project information -----------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
+import os
+import sys
 
-project = 'EarthVec'
-copyright = '2025, EarthVec contributors'
-author = 'EarthVec contributors'
-release = '0.0.1'
+sys.path.insert(0, os.path.abspath("../.."))
 
-# -- General configuration ---------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
+project = "EarthVec"
+copyright = "2025-2026, EarthVec contributors"
+author = "Faye Wang & EarthVec contributors"
+release = "0.2.0"
 
-extensions = []
+extensions = [
+    "sphinx.ext.autodoc",
+    "sphinx.ext.napoleon",
+    "sphinx.ext.viewcode",
+    "sphinx.ext.mathjax",
+]
 
-templates_path = ['_templates']
-exclude_patterns = []
+try:
+    import myst_parser  # noqa: F401
 
+    extensions.append("myst_parser")
+    source_suffix = {".rst": "restructuredtext", ".md": "markdown"}
+except ImportError:
+    source_suffix = {".rst": "restructuredtext"}
 
+templates_path = ["_templates"]
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
-# -- Options for HTML output -------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
+try:
+    import furo  # noqa: F401
 
-html_theme = 'alabaster'
-html_static_path = ['_static']
+    html_theme = "furo"
+except ImportError:
+    html_theme = "alabaster"
+
+html_static_path = ["_static"]
+autodoc_member_order = "bysource"
+napoleon_google_docstring = True
+napoleon_numpy_docstring = True

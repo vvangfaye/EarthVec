@@ -1,0 +1,61 @@
+# GraphVec on CityScale / Sat2Graph road-network benchmark (RGB tiles + pickle graphs).
+# Predicts densified node heatmaps, sub-pixel offsets, and learned pairwise edge adjacency.
+model:
+  type: graph_vec
+  backbone: resnet34
+  pretrained: false          # set true to load ImageNet pretrained backbone weights
+  in_channels: 3
+  decoder_channels: [256, 128, 64]
+  feat_channels: 64
+  embed_dim: 64
+  edge_radius: 40.0
+  max_neighbors: 8
+  num_line_samples: 8
+  edge_hidden: 128
+  edge_head_type: mlp
+  max_nodes: 512
+  node_threshold: 0.3
+  nms_radius: 4.0
+  edge_threshold: 0.5
+  max_degree: 4
+  node_jitter: 1.0
+  max_train_nodes: 512
+  simplify_tolerance: 1.0
+  as_lines: false
+  loss_weights:
+    node: 1.0
+    offset: 1.0
+    edge: 1.0
+
+data:
+  train: {type: cityscale, root: data/cityscale, split: train}
+  val: {type: cityscale, root: data/cityscale, split: val}
+  tile_size: 512
+  normalize: imagenet
+  transforms:
+    - {type: random_flip}
+    - {type: random_rotate90}
+    - {type: color_jitter}
+
+encoder:
+  type: graph
+  node_spacing: 10.0
+  sigma: 1.5
+  max_nodes: 1024
+  max_edges: 2048
+
+train:
+  epochs: 100
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+  num_workers: 4
+
+infer:
+  tile_size: 512
+  overlap: 128
+  batch_size: 4
+  snap_distance: 4.0

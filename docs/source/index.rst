@@ -1,17 +1,23 @@
-.. EarthVec documentation master file, created by
-   sphinx-quickstart on Tue Mar 11 23:25:19 2025.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
-
-EarthVec documentation
+EarthVec Documentation
 ======================
 
-Add your content using ``reStructuredText`` syntax. See the
-`reStructuredText <https://www.sphinx-doc.org/en/master/usage/restructuredtext/index.html>`_
-documentation for details.
-
+**EarthVec** is a PyTorch-native foundation library for vectorizing remote sensing
+imagery into structured geographic polygons, polylines, and planar road/river graphs.
 
 .. toctree::
    :maxdepth: 2
-   :caption: Contents:
+   :caption: User Guide
 
+   quickstart
+   datasets
+   models
+   geo_inference
+   deployment
+   api
+
+Indices and tables
+==================
+
+* :ref:`genindex`
+* :ref:`modindex`
+* :ref:`search`

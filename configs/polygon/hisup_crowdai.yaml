@@ -1,0 +1,49 @@
+# HiSup (Xu et al., ISPRS J. 2023) on the CrowdAI Mapping Challenge.
+# Official setting: HRNetV2-W48, 512 px input (300 px CrowdAI tiles resized), targets at 1/4.
+# Official pretrained weights load with: HiSupVectorizer.from_official("crowdai")
+# (they expect raw 0-255 RGB normalised with the CrowdAI mean/std below).
+model:
+  type: hisup
+  backbone: hrnet48
+  pretrained: true          # ImageNet HRNet weights (needs timm or backbone_weights: <path>)
+  in_channels: 3
+  head_channels: 256
+  target_stride: 4
+  loss_weights: {loss_jloc: 8.0, loss_joff: 0.25, loss_mask: 1.0, loss_afm: 0.1, loss_remask: 1.0}
+  mask_threshold: 0.5
+  junction_threshold: 0.008
+  max_junctions: 300
+  min_area: 0.0
+  polygonize_mode: crowdai   # pixel-edge contours + junction matching, 10 deg simplification
+  match_distance: 5.0
+  min_hole_area: 50.0
+
+data:
+  train: {type: crowdai, root: data/crowdai, split: train}
+  val: {type: crowdai, root: data/crowdai, split: val}
+  tile_size: 512             # CrowdAI 300 px tiles are resized to 512 as in the paper
+  normalize: {mode: meanstd, mean: [109.730, 103.832, 98.681], std: [22.275, 22.124, 23.229]}
+  transforms:
+    - {type: random_flip}
+    - {type: random_rotate90}
+
+encoder:
+  type: hisup
+  target_stride: 4
+  afm_pixel_offset: 0.0      # official AFM samples pixel corners
+  afm_mode: official
+
+train:
+  epochs: 100
+  batch_size: 12
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw           # official: Adam (amsgrad), step decay at epoch 25
+  scheduler: cosine
+  amp: true
+  num_workers: 4
+
+infer:
+  tile_size: 512
+  overlap: 128
+  batch_size: 4

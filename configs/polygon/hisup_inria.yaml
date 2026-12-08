@@ -1,0 +1,48 @@
+# HiSup (Xu et al., ISPRS J. 2023) on the Inria Aerial Image Labeling dataset.
+# Official setting: HRNetV2-W48, 512 px patches, targets at 1/4.
+# Official pretrained weights load with: HiSupVectorizer.from_official("inria")
+# (they expect raw 0-255 RGB normalised with the Inria mean/std below).
+model:
+  type: hisup
+  backbone: hrnet48
+  pretrained: true
+  in_channels: 3
+  head_channels: 256
+  target_stride: 4
+  loss_weights: {loss_jloc: 8.0, loss_joff: 0.25, loss_mask: 1.0, loss_afm: 0.1, loss_remask: 1.0}
+  mask_threshold: 0.5
+  junction_threshold: 0.008
+  max_junctions: 300
+  min_area: 10.0
+  polygonize_mode: inria     # raw contours + junction matching, 20 deg simplification
+  match_distance: 5.0
+
+data:
+  train: {type: inria, root: data/inria, split: train}
+  val: {type: inria, root: data/inria, split: val}
+  tile_size: 512
+  normalize: {mode: meanstd, mean: [109.54834, 114.86825, 102.69644], std: [52.80287, 48.31333, 46.67280]}
+  transforms:
+    - {type: random_flip}
+    - {type: random_rotate90}
+
+encoder:
+  type: hisup
+  target_stride: 4
+  afm_pixel_offset: 0.0
+  afm_mode: official
+
+train:
+  epochs: 30
+  batch_size: 12
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw           # official: Adam (amsgrad), step decay at epoch 25
+  scheduler: cosine
+  amp: true
+  num_workers: 4
+
+infer:
+  tile_size: 512
+  overlap: 128
+  batch_size: 4
