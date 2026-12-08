@@ -167,6 +167,7 @@ vector_run
 **.DS_Store
 boundary-iou-api
 **.jpg
+!assets/**
 **.pkl
 
 # tenserbord event files
