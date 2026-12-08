@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 460" width="1040" height="460" role="img" aria-label="EarthVec Architecture">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1039" height="459" rx="14" fill="#0D1117" stroke="#21262D" stroke-width="1"/>
+
+  <text x="28" y="34" font-size="12.5" font-weight="700" letter-spacing="1.5" fill="#6E7681">EARTHVEC ARCHITECTURE</text>
+  <text x="1012" y="34" text-anchor="end" font-size="12" fill="#6E7681">Geo-First · Pure PyTorch · 12 Models · 24 Datasets</text>
+  <line x1="24" y1="48" x2="1016" y2="48" stroke="#21262D" stroke-width="1"/>
+
+  <!-- COLUMN 1: Geospatial & Data Layer -->
+  <g transform="translate(24, 66)">
+    <rect width="224" height="306" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+    <rect width="224" height="4" rx="2" fill="#38BDF8"/>
+    <text x="16" y="28" font-size="13" font-weight="700" fill="#F0F6FC">1. Geospatial &amp; Data</text>
+    <text x="16" y="45" font-size="11" fill="#94A3B8">Streaming I/O &amp; dual data layer</text>
+
+    <rect x="12" y="58" width="200" height="66" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="78" font-size="11.5" font-weight="600" fill="#38BDF8">earthvec.geo</text>
+    <text x="22" y="96" font-size="10.8" fill="#94A3B8">GeoTIFF · COG · Worldfile</text>
+    <text x="22" y="112" font-size="10.8" fill="#94A3B8">TileGrid (1,3,6) · GPKG / SHP</text>
+
+    <rect x="12" y="136" width="200" height="78" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="156" font-size="11.5" font-weight="600" fill="#38BDF8">earthvec.datasets</text>
+    <text x="22" y="174" font-size="10.8" fill="#94A3B8">GeoDataset Algebra (&amp; , |)</text>
+    <text x="22" y="190" font-size="10.8" fill="#94A3B8">Patch &amp; LargeScene (24 presets)</text>
+    <text x="22" y="206" font-size="10.8" fill="#94A3B8">Synced Image + Vector Augs</text>
+
+    <rect x="12" y="226" width="200" height="66" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="246" font-size="11.5" font-weight="600" fill="#38BDF8">TargetEncoders (13)</text>
+    <text x="22" y="264" font-size="10.8" fill="#94A3B8">Mask · AFM · FrameField · GTE</text>
+    <text x="22" y="280" font-size="10.8" fill="#94A3B8">Sinkhorn · DETR · TopoNet</text>
+  </g>
+
+  <line x1="252" y1="219" x2="274" y2="219" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <!-- COLUMN 2: Method Zoo -->
+  <g transform="translate(278, 66)">
+    <rect width="262" height="306" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+    <rect width="262" height="4" rx="2" fill="#34D399"/>
+    <text x="16" y="28" font-size="13" font-weight="700" fill="#F0F6FC">2. Method Zoo</text>
+    <text x="16" y="45" font-size="11" fill="#94A3B8">Unified BaseVectorizer + Registry</text>
+
+    <rect x="12" y="58" width="238" height="48" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="77" font-size="11.5" font-weight="600" fill="#34D399">Shared Backbones (20)</text>
+    <text x="22" y="95" font-size="10.8" fill="#94A3B8">Swin · HRNetV2 · ResNet · UNet · ViT · timm</text>
+
+    <rect x="12" y="116" width="238" height="82" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="134" font-size="11.5" font-weight="600" fill="#34D399">Polygon Vectorizers</text>
+    <rect x="20" y="142" width="72" height="24" rx="6" fill="#1F2937" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/><text x="56.0" y="157.8" text-anchor="middle" font-size="11" font-weight="500" fill="#E2E8F0">HoliTracer</text>
+    <rect x="97" y="142" width="62" height="24" rx="6" fill="#1F2937" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/><text x="128.0" y="157.8" text-anchor="middle" font-size="11" font-weight="500" fill="#E2E8F0">HiSup</text>
+    <rect x="164" y="142" width="76" height="24" rx="6" fill="#1F2937" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/><text x="202.0" y="157.8" text-anchor="middle" font-size="11" font-weight="500" fill="#E2E8F0">FFL</text>
+    <rect x="20" y="170" width="72" height="24" rx="6" fill="#1F2937" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/><text x="56.0" y="185.8" text-anchor="middle" font-size="11" font-weight="500" fill="#E2E8F0">PolyWorld</text>
+    <rect x="97" y="170" width="78" height="24" rx="6" fill="#1F2937" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/><text x="136.0" y="185.8" text-anchor="middle" font-size="11" font-weight="500" fill="#E2E8F0">PolyBuilding</text>
+    <rect x="180" y="170" width="60" height="24" rx="6" fill="#1F2937" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/><text x="210.0" y="185.8" text-anchor="middle" font-size="11" font-weight="500" fill="#E2E8F0">SegPoly</text>
+
+    <rect x="12" y="208" width="238" height="84" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="226" font-size="11.5" font-weight="600" fill="#34D399">Line &amp; Road-Graph Vectorizers</text>
+    <rect x="20" y="235" width="107" height="24" rx="6" fill="#1F2937" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/><text x="73.5" y="250.8" text-anchor="middle" font-size="11" font-weight="500" fill="#E2E8F0">Sat2Graph</text>
+    <rect x="133" y="235" width="107" height="24" rx="6" fill="#1F2937" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/><text x="186.5" y="250.8" text-anchor="middle" font-size="11" font-weight="500" fill="#E2E8F0">SAM-Road</text>
+    <rect x="20" y="263" width="107" height="24" rx="6" fill="#1F2937" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/><text x="73.5" y="278.8" text-anchor="middle" font-size="11" font-weight="500" fill="#E2E8F0">CenterlineVec</text>
+    <rect x="133" y="263" width="107" height="24" rx="6" fill="#1F2937" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/><text x="186.5" y="278.8" text-anchor="middle" font-size="11" font-weight="500" fill="#E2E8F0">GraphVec</text>
+  </g>
+
+  <line x1="544" y1="219" x2="566" y2="219" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <!-- COLUMN 3: Geometry & Stitching -->
+  <g transform="translate(570, 66)">
+    <rect width="210" height="306" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+    <rect width="210" height="4" rx="2" fill="#A78BFA"/>
+    <text x="16" y="28" font-size="13" font-weight="700" fill="#F0F6FC">3. Geometry &amp; Stitch</text>
+    <text x="16" y="45" font-size="11" fill="#94A3B8">Pure-Python vector decoding</text>
+
+    <rect x="12" y="58" width="186" height="106" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="78" font-size="11.5" font-weight="600" fill="#A78BFA">Vector Decoders</text>
+    <text x="22" y="98" font-size="10.8" fill="#94A3B8">· MCR + VLR Sequence Tracer</text>
+    <text x="22" y="114" font-size="10.8" fill="#94A3B8">· AFM Corner / FFL ACM &amp; ASM</text>
+    <text x="22" y="130" font-size="10.8" fill="#94A3B8">· Sinkhorn Cycles &amp; DETR</text>
+    <text x="22" y="146" font-size="10.8" fill="#94A3B8">· Skeleton-Graph &amp; GTE / Topo</text>
+
+    <rect x="12" y="176" width="186" height="116" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="196" font-size="11.5" font-weight="600" fill="#A78BFA">Cross-Tile Stitching</text>
+    <text x="22" y="218" font-size="10.8" font-weight="600" fill="#F0F6FC">PolygonStitcher</text>
+    <text x="22" y="234" font-size="10.4" fill="#6E7681">R-tree union / NMS + seam clean</text>
+    <text x="22" y="258" font-size="10.8" font-weight="600" fill="#F0F6FC">LineStitcher</text>
+    <text x="22" y="274" font-size="10.4" fill="#6E7681">Core clip + seam endpoint snap</text>
+  </g>
+
+  <line x1="784" y1="219" x2="806" y2="219" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <!-- COLUMN 4: Engine, Metrics & Production -->
+  <g transform="translate(810, 66)">
+    <rect width="206" height="306" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+    <rect width="206" height="4" rx="2" fill="#FBBF24"/>
+    <text x="16" y="28" font-size="13" font-weight="700" fill="#F0F6FC">4. Engine &amp; Deploy</text>
+    <text x="16" y="45" font-size="11" fill="#94A3B8">Research to GIS production</text>
+
+    <rect x="12" y="58" width="182" height="68" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="78" font-size="11.5" font-weight="600" fill="#FBBF24">Engine</text>
+    <text x="22" y="96" font-size="10.8" fill="#94A3B8">Trainer (DDP · AMP · Hooks)</text>
+    <text x="22" y="112" font-size="10.8" fill="#94A3B8">GeoInferencePipeline</text>
+
+    <rect x="12" y="138" width="182" height="70" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="158" font-size="11.5" font-weight="600" fill="#FBBF24">Metrics (Pure Python)</text>
+    <text x="22" y="176" font-size="10.8" fill="#94A3B8">AP · PoLiS · C-IoU · MTA · Junc</text>
+    <text x="22" y="192" font-size="10.8" fill="#94A3B8">TOPO · APLS · Buffer F1</text>
+
+    <rect x="12" y="220" width="182" height="72" rx="8" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+    <text x="22" y="240" font-size="11.5" font-weight="600" fill="#FBBF24">Deployment</text>
+    <text x="22" y="258" font-size="10.8" fill="#94A3B8">earthvec CLI · ONNX / ORT</text>
+    <text x="22" y="274" font-size="10.8" fill="#94A3B8">FastAPI · Docker · GIS Export</text>
+  </g>
+
+  <!-- Bottom Foundation Strip -->
+  <g transform="translate(24, 388)">
+    <rect width="992" height="50" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+    <text x="20" y="30" font-size="12" font-weight="700" fill="#F0F6FC">earthvec.core</text>
+    <text x="132" y="30" font-size="11.5" fill="#94A3B8">GeoMeta (CRS + Affine)  ·  PolygonFeature  ·  LineFeature  ·  GraphFeature  ·  VectorCollection  ·  Registry  ·  YAML Config</text>
+    <text x="974" y="30" text-anchor="end" font-size="11" font-weight="600" fill="#34D399">v0.2.0</text>
+  </g>
+</svg>
