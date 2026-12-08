@@ -1,0 +1,52 @@
+model:
+  type: sat2graph
+  backbone: resnet18
+  pretrained: false
+  in_channels: 3
+  decoder_channels: [64, 32, 16]
+  feat_channels: 32
+  target_stride: 4
+  num_directions: 6
+  max_edge_len: 24.0
+  vertex_threshold: 0.35
+  edge_threshold: 0.35
+  nms_radius: 2
+  match_radius: 10.0
+  use_focal_loss: true
+  simplify_tolerance: 1.0
+  as_lines: false
+  loss_weights: {v: 1.0, voff: 1.0, e: 1.0, evec: 1.0}
+
+data:
+  train: {type: cityscale, root: data/cityscale, split: train}
+  val: {type: cityscale, root: data/cityscale, split: val}
+  tile_size: 512
+  normalize: imagenet
+  transforms:
+    - {type: random_flip}
+    - {type: random_rotate90}
+    - {type: color_jitter}
+
+encoder:
+  type: sat2graph
+  target_stride: 4
+  num_directions: 6
+  node_spacing: 12.0
+  max_edge_len: 24.0
+  planarize: false
+
+train:
+  epochs: 100
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+  num_workers: 4
+
+infer:
+  tile_size: 512
+  overlap: 128
+  batch_size: 4
+  snap_distance: 4.0

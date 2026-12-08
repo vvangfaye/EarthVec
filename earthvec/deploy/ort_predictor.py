@@ -21,8 +21,8 @@ class ORTPredictor:
         Model exported with :func:`earthvec.deploy.export_onnx`.
     postprocessor:
         Object with a ``postprocess(outputs, batch)`` method — typically the (CPU) PyTorch model
-        itself, built from the same config. Its network weights are not used for the tensor
-        computation, only its decoding logic.
+        itself, built from the same config. Learned decoding heads (e.g. PolyWorld GNN or
+        SAM-Road TopoNet) require the same trained checkpoint as the exported network.
     providers:
         ONNXRuntime execution providers (default: CUDA if available, then CPU).
     """

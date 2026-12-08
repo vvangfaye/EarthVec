@@ -1,0 +1,45 @@
+model:
+  type: polybuilding
+  backbone: resnet18
+  pretrained: false
+  in_channels: 3
+  hidden_dim: 64
+  num_queries: 100
+  num_vertices: 64
+  nheads: 4
+  num_encoder_layers: 2
+  num_decoder_layers: 3
+  dim_feedforward: 256
+  dropout: 0.1
+  score_threshold: 0.5
+  corner_threshold: 0.5
+  min_area: 4.0
+
+data:
+  train: {type: crowdai, root: data/crowdai, split: train}
+  val: {type: crowdai, root: data/crowdai, split: val}
+  tile_size: 512
+  normalize: imagenet
+  transforms:
+    - {type: random_flip}
+    - {type: random_rotate90}
+    - {type: color_jitter}
+
+encoder:
+  type: polybuilding
+  num_vertices: 64
+
+train:
+  epochs: 100
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+  num_workers: 4
+
+infer:
+  tile_size: 512
+  overlap: 128
+  batch_size: 4

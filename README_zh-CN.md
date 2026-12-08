@@ -19,7 +19,7 @@
   <img src="https://img.shields.io/badge/version-0.2.0-10b981?style=flat-square" alt="Version 0.2.0" />
   <img src="https://img.shields.io/badge/python-3.9%2B-3b82f6?style=flat-square&logo=python&logoColor=white" alt="Python 3.9+" />
   <img src="https://img.shields.io/badge/PyTorch-2.0%2B-ee4c2c?style=flat-square&logo=pytorch&logoColor=white" alt="PyTorch" />
-  <img src="https://img.shields.io/badge/tests-188%20passed-22c55e?style=flat-square&logo=pytest&logoColor=white" alt="Tests 188 passed" />
+  <img src="https://img.shields.io/badge/tests-347%20passed-22c55e?style=flat-square&logo=pytest&logoColor=white" alt="Tests 347 passed" />
   <a href="https://arxiv.org/abs/2507.16251"><img src="https://img.shields.io/badge/ICCV'25-HoliTracer-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="HoliTracer ICCV 2025" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -56,13 +56,13 @@
     </td>
     <td width="50%" valign="top">
       <h3>🧩 面/线统一的可插拔方法库</h3>
-      基于轻量 <code>BaseVectorizer</code> + <code>Registry</code>，统一接入两阶段（<strong>HoliTracer</strong>）、单阶段（<strong>HiSup</strong>、<strong>FFL</strong>、<strong>SegPolygon</strong>）与线/图方法（<strong>CenterlineVec</strong>、<strong>GraphVec</strong>），<strong>全纯 PyTorch/NumPy 实现</strong>，彻底告别脆弱的 C++/CUDA 扩展编译。
+      基于轻量 <code>BaseVectorizer</code> + <code>Registry</code>，提供 <strong>12 个模型注册项</strong>：HoliTracer（含两个独立阶段）、HiSup、FFL、SegPolygon、<strong>PolyWorld</strong>、<strong>PolyBuilding</strong>、CenterlineVec、GraphVec、<strong>Sat2Graph</strong> 与轻量 <strong>SAM-Road</strong>，无需自定义 C++/CUDA 扩展。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>🗺️ 双轨空间数据层</h3>
-      融合类 TorchGeo 地理数据集代数运算（<code>GeoRasterDataset & GeoVectorDataset</code>、<code>|</code>）与 <strong>14 个内置标准数据集</strong>（CrowdAI、Inria、SpaceNet、WHU、GLH、DeepGlobe、CityScale），内置图像-矢量同步增强。
+      融合类 TorchGeo 地理数据集代数运算（<code>GeoRasterDataset & GeoVectorDataset</code>、<code>|</code>）与 <strong>24 个已注册数据集适配器</strong>，覆盖建筑、土地覆盖、水体、道路与河流中心线，内置图像-矢量同步增强。
     </td>
     <td width="50%" valign="top">
       <h3>🚀 从论文指标到生产部署</h3>
@@ -106,16 +106,19 @@ flowchart LR
         BB["共享骨干网络
 Swin · HRNetV2 · ResNet · UNet · timm"]
         PM["多边形矢量化方法
-HoliTracer · HiSup · FFL · SegPolygon"]
+HoliTracer · HiSup · FFL · SegPolygon
+PolyWorld · PolyBuilding"]
         LM["线与路网图方法
-CenterlineVec · GraphVec"]
+CenterlineVec · GraphVec · Sat2Graph
+SAM-Road (CNN / Swin / mini ViT)"]
         BB --> PM
         BB --> LM
     end
 
     subgraph Post["几何解码与跨瓦片拼接"]
         DEC["MCR+PST · AFM角点引导 · ACM/ASM
-骨架图提取 · 方向场断线桥接"]
+Sinkhorn 环 · 查询多边形 · GTE
+骨架图提取 · 邻域拓扑分类"]
         ST["PolygonStitcher (融合 / NMS)
 LineStitcher (接缝端点吸附)"]
         DEC --> ST
@@ -142,17 +145,17 @@ EarthVec/
 │   ├── core/          # GeoMeta、BoundingBox、Polygon/Line/GraphFeature、VectorCollection、Registry、YAML 配置
 │   ├── geo/           # 窗口流式 RasterReader、VectorIO (GeoJSON/SHP/GPKG/COCO)、CRS 工具、TileGrid (含多尺度 1,3,6)
 │   ├── datasets/      # GeoRasterDataset & GeoVectorDataset (&, |)、采样器、同步增强、TargetEncoders、polygon/ 与 line/
-│   ├── models/        # 共享骨干 (Swin/HRNetV2/ResNet/UNet/timm) + polygon/ (HoliTracer/HiSup/FFL/SegPolygon) + line/
+│   ├── models/        # 共享骨干 + polygon/ (HoliTracer/HiSup/FFL/SegPolygon/PolyWorld/PolyBuilding) + line/ (CenterlineVec/GraphVec/Sat2Graph/SAM-Road)
 │   ├── postprocess/   # 掩膜多边形化、建筑直角规则化、骨架图提取与桥接、PolygonStitcher & LineStitcher
 │   ├── metrics/       # 纯 Python 面指标 (IoU/COCO AP/C-IoU/PoLiS/MTA/Junction) 与线指标 (Buffer F1/TOPO/APLS/Chamfer)
 │   ├── engine/        # 统一 DDP + AMP Trainer 与恒定内存 GeoInferencePipeline
 │   ├── deploy/        # ONNX 导出与一致性校验、ORTPredictor、FastAPI 微服务与 Dockerfile
 │   ├── viz/           # 多边形、顶点、折线、路网图与 FFL 帧场可视化叠加
 │   └── cli.py         # 统一命令行 `earthvec`: info / list / train / predict / eval / export / convert / serve
-├── configs/           # 9 套开箱即用的面/线标准 YAML 配置
+├── configs/           # 13 套面/线标准 YAML 配置
 ├── examples/          # GeoTIFF 推理、多边形训练与路网图训练示例脚本
 ├── docs/              # Sphinx 用户指南与 API 文档
-└── tests/             # 188 项单元与集成测试（CPU 全量可跑）
+└── tests/             # 347 项单元与集成测试（CPU 全量可跑）
 ```
 
 </details>
@@ -169,8 +172,16 @@ EarthVec/
 | **多边形** | `hisup` | [HiSup (ISPRS'23)](https://github.com/SarahwXU/HiSup) | 单阶段纯 Python 吸引场 AFM + ECA 融合 + 凹凸角点引导多边形化 *(兼容官方权重)* | `hrnet48/32/18`, `resnet*` | ✅ | [`crowdai`](configs/polygon/hisup_crowdai.yaml) · [`inria`](configs/polygon/hisup_inria.yaml) |
 | **多边形** | `ffl` | [FFL (CVPR'21)](https://github.com/Lydorn/Polygonization-by-Frame-Field-Learning) | 单阶段复数 $(c_0, c_2)$ 帧场 + 对齐/平滑/耦合损失 + `simple` / `acm` / `asm` 解码 | `resnet50/101`, `unet`, `timm` | ✅ | [`crowdai`](configs/polygon/ffl_crowdai.yaml) · [`inria`](configs/polygon/ffl_inria.yaml) |
 | **多边形** | `seg_polygon` | 内置基线 | U-Net 分割 (CE + Dice) + 可选建筑直角规则化 | 任意已注册骨干 | ✅ | 快速基线 |
+| **多边形** | `polyworld` | PolyWorld (CVPR 2022) | 顶点检测 + AttentionalGNN + 纯 Torch Sinkhorn → 有向多边形环 | `resnet34/18`、共享骨干 | Raw | [`crowdai`](configs/polygon/polyworld_crowdai.yaml) |
+| **多边形** | `polybuilding` | PolyBuilding (ISPRS 2023) | DETR 查询 → 归一化多边形坐标与角点；循环 Hungarian 匹配 | `resnet34/18`、共享骨干 | Raw | [`crowdai`](configs/polygon/polybuilding_crowdai.yaml) |
 | **线 / 路网** | `centerline_vec` | 内置基线 | 中心线 + 方向场 $(\cos 2\theta, \sin 2\theta)$ + 交叉点 → 骨架图提取与断线桥接 | `resnet34`, `hrnet*` | ✅ | [`spacenet3`](configs/line/centerline_spacenet.yaml) |
 | **线 / 路网** | `graph_vec` | 内置基线 | 关键节点检测 + 候选节点对边邻接分类 → 直接输出平面 `GraphFeature` | `resnet34`, `swin*` | ✅ | [`cityscale`](configs/line/graphvec_cityscale.yaml) |
+| **线 / 路网** | `sat2graph` | Sat2Graph (ECCV 2020) | 稠密图张量编码：顶点、偏移、方向边与边向量 | `resnet34/18`、共享骨干 | Raw | [`cityscale`](configs/line/sat2graph_cityscale.yaml) |
+| **线 / 路网** | `sam_road` | SAM-Road（受 CVPR 2024 方法启发） | 轻量关键点与道路稠密解码器；邻域 Transformer 拓扑分类器 | `resnet18/34`、`swin_t`；迷你 `vit_tiny/base` | Raw | [`cityscale`](configs/line/sam_road_cityscale.yaml) |
+
+**注册数为 12**：除 `holitracer` 外，还包含 `holitracer_seg` 与 `holitracer_tracer`。四个新增方法配置均使用 `pretrained: false`，可离线初始化，但仍需训练数据与训练后的 checkpoint。它们是 EarthVec 实现，不宣称兼容官方 checkpoint、加载 SAM 权重或达到论文复现效果。
+
+**ONNX 范围**：四个新增方法均导出 `forward_raw` 原始张量，矢量解码在 Python 中进行。**PolyWorld 与 SAM-Road 必须同时使用与 ONNX 完全相同的已训练 PyTorch checkpoint**：学习式 GNN/拓扑解码头不包含在原始导出张量中。监督目标、参数与部署边界见[模型指南](docs/source/models.md)。
 
 ---
 
@@ -315,17 +326,22 @@ curl -F "file=@tile.tif" "http://localhost:8000/predict?format=gpkg"    -o build
 ## 📊 数据集与评测指标
 
 <details open>
-<summary><b>📦 14 套已注册标准数据集 & 纯 Python 全套评测指标</b></summary>
+<summary><b>📦 24 个已注册数据集适配器 & 纯 Python 全套评测指标</b></summary>
 
 | 类别 | 已注册组件 |
 | :--- | :--- |
-| **多边形数据集** | `coco_polygon`, `crowdai`, `inria`, `spacenet_buildings`, `whu_building`, `glh_water`, `vhr_road`, `large_scene`, `holitracer_h5` |
-| **线 / 路网数据集** | `line_vector`, `spacenet3_roads`, `deepglobe_roads`, `cityscale`, `vhr_road_centerline` |
+| **多边形：通用 / 缓存** | `coco_polygon`, `large_scene`, `holitracer_h5` |
+| **多边形：建筑 / 损毁** | `crowdai`, `inria`, `spacenet_buildings`, `whu_building`, `whu_building_tiles`, `massachusetts_buildings`, `xview2`, `airs`, `open_buildings` |
+| **多边形：土地覆盖 / 水体 / 道路面** | `loveda`, `glh_water`, `vhr_road` |
+| **线：通用 / 路网** | `line_vector`, `spacenet3_roads`, `spacenet5_roads`, `deepglobe_roads`, `massachusetts_roads`, `cityscale`, `global_scale`, `vhr_road_centerline` |
+| **线：河流** | `river_centerline` |
 | **地理代数数据层** | `GeoRasterDataset`, `GeoVectorDataset`, `IntersectionDataset (&)`, `UnionDataset (\|)`, `RandomGeoSampler`, `GridGeoSampler` |
 | **多边形指标 (`METRICS["polygon"]`)** | `IoU`, `F1/Dice`, `Boundary IoU`, `COCO AP / AP50 / AP75 / APs / APm / APl / AR` *(免 pycocotools)*, `C-IoU`, `N-ratio`, `PoLiS`, `MTA`, `Junction P/R/F1` |
 | **线与路网指标 (`METRICS["line"]`)** | `Buffer Precision / Recall / F1 / IoU`, `TOPO (P/R/F1)`, `APLS` *(支持立交桥切向区分的最短路径相似度)*, `Chamfer`, `Hausdorff` |
 
 </details>
+
+输入布局与选项详见[数据集指南](docs/source/datasets.md)。适配器读取本地数据；CityScale/Global-Scale 的 pickle 图必须来自可信来源。`open_buildings` 将本地 GeoTIFF 与按置信度筛选的 WKT CSV/GIS 建筑轮廓配对并重投影 CRS；`spacenet5_roads` 保留 `speed_mph`/`lanes`/`bridge`；`river_centerline` 支持矢量或水体掩膜，通过 `medial_axis` 提取中心线并记录 `mean_width_px`。
 
 ---
 
@@ -338,8 +354,10 @@ curl -F "file=@tile.tif" "http://localhost:8000/predict?format=gpkg"    -o build
 - [x] **HiSup 与 Frame Field Learning (FFL)** 纯 PyTorch/NumPy 完整实现（精确 AFM、复数帧场损失、`simple`/`acm`/`asm`）
 - [x] **分块与地理代数数据集**（`CrowdAI`、`Inria`、`SpaceNet`、`WHU`、`GLH`、`VHR`、`GeoRasterDataset & GeoVectorDataset`）
 - [x] **线与路网矢量化模块**（`LineFeature`/`GraphFeature`、`CenterlineVec`、`GraphVec`、骨架图提取桥接、`TOPO`/`APLS`）
-- [x] **工程化部署与工具链**（`earthvec` CLI、ONNX/ORT 流水线、FastAPI 服务、Dockerfile、Sphinx 文档与 188 项单测）
-- [ ] **下一阶段规划**：自回归/基础模型线面矢量化方法（`RNGDet++`、`SAM-Road`、`Pix2Poly`）、TensorRT 加速与 QGIS 插件
+- [x] **工程化部署与工具链**（`earthvec` CLI、ONNX/ORT 流水线、FastAPI 服务、Dockerfile、Sphinx 文档与 347 项单测）
+- [x] **新增四个方法**：PolyWorld、PolyBuilding、Sat2Graph 与受 CVPR 2024 启发的轻量 SAM-Road；原始张量 ONNX 导出与 Python 解码
+- [x] **新增十个数据集适配器**：WHU 分块、Massachusetts 建筑/道路、xView2、AIRS、LoveDA、Open Buildings、Global-Scale、SpaceNet 5 路网与河流中心线（共 24 个）
+- [ ] **下一阶段规划**：自回归/基础模型线面矢量化方法（`RNGDet++`、`Pix2Poly`）、TensorRT 加速与 QGIS 插件
 
 ---
 

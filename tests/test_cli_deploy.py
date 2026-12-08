@@ -115,6 +115,28 @@ def test_onnx_parity_seg_and_hisup(tmp_path, building_scene):
         assert len(a) == len(b)
 
 
+@pytest.mark.parametrize("model_cfg", [
+    SEG_MODEL,
+    {"type": "polyworld", "backbone": "resnet18", "decoder_channels": [32, 32, 16], "embed_dim": 16, "gnn_layers": 1},
+    {"type": "sam_road", "backbone": "resnet18"},
+])
+def test_onnx_pipeline_retains_decoder_checkpoint(tmp_path, monkeypatch, model_cfg):
+    import torch
+
+    from earthvec.deploy.server import build_pipeline_from_config
+
+    model = build_model(model_cfg)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.fill_(0.125)
+    weights = str(tmp_path / "decoder.pth")
+    torch.save({"model": model.state_dict()}, weights)
+    monkeypatch.setattr("earthvec.deploy.ort_predictor.ORTPredictor", lambda path, postprocessor: postprocessor)
+    pipe = build_pipeline_from_config({"model": model_cfg}, weights=weights, onnx="raw.onnx", device="cpu")
+    for parameter in pipe.model.parameters():
+        assert torch.all(parameter == 0.125)
+
+
 def test_server(tmp_path, geo_scene):
     from fastapi.testclient import TestClient
 

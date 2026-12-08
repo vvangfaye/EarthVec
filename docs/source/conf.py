@@ -35,7 +35,7 @@ try:
 except ImportError:
     html_theme = "alabaster"
 
-html_static_path = ["_static"]
+html_static_path = []
 autodoc_member_order = "bysource"
 napoleon_google_docstring = True
 napoleon_numpy_docstring = True

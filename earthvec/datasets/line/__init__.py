@@ -7,6 +7,12 @@ from .base import (
     load_pickle_graph,
     mask_to_line_vectors,
 )
+from .benchmarks import (
+    GlobalScaleDataset,
+    MassachusettsRoadsDataset,
+    RiverCenterlineDataset,
+    SpaceNet5RoadsDataset,
+)
 from .road_datasets import (
     CityScaleDataset,
     DeepGlobeRoadsDataset,
@@ -15,6 +21,10 @@ from .road_datasets import (
 )
 
 __all__ = [
+    "MassachusettsRoadsDataset",
+    "GlobalScaleDataset",
+    "SpaceNet5RoadsDataset",
+    "RiverCenterlineDataset",
     "LineVectorDataset",
     "SpaceNet3RoadsDataset",
     "DeepGlobeRoadsDataset",

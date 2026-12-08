@@ -1,0 +1,49 @@
+model:
+  type: polyworld
+  backbone: resnet18
+  pretrained: false
+  in_channels: 3
+  decoder_channels: [64, 32, 16]
+  embed_dim: 32
+  target_stride: 4
+  gnn_layers: 4
+  gnn_heads: 4
+  sinkhorn_iters: 40
+  max_vertices: 128
+  vertex_threshold: 0.2
+  nms_kernel: 3
+  min_area: 4.0
+  perm_threshold: 0.1
+  train_vertex_jitter: 1.0
+  loss_weights: {vertex: 1.0, offset: 1.0, seg: 1.0, perm: 1.0, refine: 0.25}
+
+data:
+  train: {type: crowdai, root: data/crowdai, split: train}
+  val: {type: crowdai, root: data/crowdai, split: val}
+  tile_size: 512
+  normalize: imagenet
+  transforms:
+    - {type: random_flip}
+    - {type: random_rotate90}
+    - {type: color_jitter}
+
+encoder:
+  type: polyworld
+  target_stride: 4
+  max_vertices: 128
+  heatmap_sigma: 1.0
+
+train:
+  epochs: 100
+  batch_size: 8
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler: cosine
+  amp: true
+  num_workers: 4
+
+infer:
+  tile_size: 512
+  overlap: 128
+  batch_size: 4

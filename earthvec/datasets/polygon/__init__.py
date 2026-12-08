@@ -1,7 +1,15 @@
-"""Polygon datasets (patch-based COCO/CrowdAI and large scenes)."""
+"""Polygon datasets, benchmark adapters and large scenes."""
 
 import importlib as _importlib
 
+from .benchmarks import (
+    AIRSDataset,
+    LoveDADataset,
+    MassachusettsBuildingsDataset,
+    OpenBuildingsDataset,
+    WHUBuildingTilesDataset,
+    XView2Dataset,
+)
 from .coco import COCOPolygonDataset, CrowdAIDataset
 from .large_scene import (
     GLHWaterDataset,
@@ -20,6 +28,12 @@ except ModuleNotFoundError as _e:
         raise
 
 __all__ = [
+    "WHUBuildingTilesDataset",
+    "MassachusettsBuildingsDataset",
+    "XView2Dataset",
+    "AIRSDataset",
+    "LoveDADataset",
+    "OpenBuildingsDataset",
     "COCOPolygonDataset",
     "CrowdAIDataset",
     "LargeSceneDataset",

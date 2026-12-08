@@ -19,7 +19,7 @@
   <img src="https://img.shields.io/badge/version-0.2.0-10b981?style=flat-square" alt="Version 0.2.0" />
   <img src="https://img.shields.io/badge/python-3.9%2B-3b82f6?style=flat-square&logo=python&logoColor=white" alt="Python 3.9+" />
   <img src="https://img.shields.io/badge/PyTorch-2.0%2B-ee4c2c?style=flat-square&logo=pytorch&logoColor=white" alt="PyTorch" />
-  <img src="https://img.shields.io/badge/tests-188%20passed-22c55e?style=flat-square&logo=pytest&logoColor=white" alt="Tests 188 passed" />
+  <img src="https://img.shields.io/badge/tests-347%20passed-22c55e?style=flat-square&logo=pytest&logoColor=white" alt="Tests 347 passed" />
   <a href="https://arxiv.org/abs/2507.16251"><img src="https://img.shields.io/badge/ICCV'25-HoliTracer-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="HoliTracer ICCV 2025" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8b5cf6?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -56,13 +56,13 @@
     </td>
     <td width="50%" valign="top">
       <h3>🧩 Unified Polygon & Line Zoo</h3>
-      Pluggable <code>BaseVectorizer</code> + <code>Registry</code> supporting 2-stage (<strong>HoliTracer</strong>), 1-stage (<strong>HiSup</strong>, <strong>FFL</strong>, <strong>SegPolygon</strong>), and line/graph methods (<strong>CenterlineVec</strong>, <strong>GraphVec</strong>) — <strong>100% pure PyTorch/NumPy</strong>, zero fragile C++/CUDA builds.
+      Pluggable <code>BaseVectorizer</code> + <code>Registry</code> with <strong>12 model registrations</strong>: HoliTracer (including its two stages), HiSup, FFL, SegPolygon, <strong>PolyWorld</strong>, <strong>PolyBuilding</strong>, CenterlineVec, GraphVec, <strong>Sat2Graph</strong>, and lightweight <strong>SAM-Road</strong> — no custom C++/CUDA extensions.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>🗺️ Dual Spatial Data Layer</h3>
-      Combine TorchGeo-style geographic set algebra (<code>GeoRasterDataset & GeoVectorDataset</code>, <code>|</code>) with <strong>14 built-in benchmarks</strong> (CrowdAI, Inria, SpaceNet, WHU-Building, GLH-Water, DeepGlobe, CityScale) and image–vector synchronized augmentations.
+      Combine TorchGeo-style geographic set algebra (<code>GeoRasterDataset & GeoVectorDataset</code>, <code>|</code>) with <strong>24 registered dataset adapters</strong> for buildings, land cover, water, roads, and river centerlines and image–vector synchronized augmentations.
     </td>
     <td width="50%" valign="top">
       <h3>🚀 Research Metrics to Production</h3>
@@ -106,16 +106,19 @@ Synced Transforms · TargetEncoders"]
         BB["Shared Backbones
 Swin · HRNetV2 · ResNet · UNet · timm"]
         PM["Polygon Methods
-HoliTracer · HiSup · FFL · SegPolygon"]
+HoliTracer · HiSup · FFL · SegPolygon
+PolyWorld · PolyBuilding"]
         LM["Line & Graph Methods
-CenterlineVec · GraphVec"]
+CenterlineVec · GraphVec · Sat2Graph
+SAM-Road (CNN / Swin / mini ViT)"]
         BB --> PM
         BB --> LM
     end
 
     subgraph Post["Geometry & Stitching"]
         DEC["MCR+PST · AFM-Corner · ACM/ASM
-Skeleton-to-Graph · Gap Bridging"]
+Sinkhorn Cycles · Query Polygons · GTE
+Skeleton-to-Graph · Neighbor Topology"]
         ST["PolygonStitcher (Union / NMS)
 LineStitcher (Seam Snapping)"]
         DEC --> ST
@@ -142,17 +145,17 @@ EarthVec/
 │   ├── core/          # GeoMeta, BoundingBox, PolygonFeature / LineFeature / GraphFeature, VectorCollection, Registry, YAML Config
 │   ├── geo/           # Windowed RasterReader, VectorIO (GeoJSON/SHP/GPKG/COCO), CRS helpers, TileGrid (incl. multi-scale 1,3,6)
 │   ├── datasets/      # GeoRasterDataset & GeoVectorDataset (&, |), Samplers, Synchronised Transforms, TargetEncoders, polygon/ & line/
-│   ├── models/        # Shared Backbones (Swin, HRNetV2, ResNet, UNet, timm) + polygon/ (HoliTracer, HiSup, FFL, SegPolygon) + line/
+│   ├── models/        # Shared Backbones + polygon/ (HoliTracer, HiSup, FFL, SegPolygon, PolyWorld, PolyBuilding) + line/ (CenterlineVec, GraphVec, Sat2Graph, SAM-Road)
 │   ├── postprocess/   # Mask polygonization, orthogonal regularization, skeleton-graph extraction, PolygonStitcher & LineStitcher
 │   ├── metrics/       # Pure-Python Polygon (IoU, COCO AP/AR, C-IoU, PoLiS, MTA, Junction) & Line (Buffer F1, TOPO, APLS, Chamfer)
 │   ├── engine/        # Unified DDP + AMP Trainer & constant-memory GeoInferencePipeline
 │   ├── deploy/        # ONNX exporter + numerical verifier, ORTPredictor, FastAPI service & Dockerfile
 │   ├── viz/           # RGB overlays for polygons, vertices, lines, road graphs & FFL frame fields
 │   └── cli.py         # `earthvec` CLI: info, list, train, predict, eval, export, convert, serve
-├── configs/           # 9 ready-to-run YAML configs for polygon & line benchmarks
+├── configs/           # 13 YAML configs for polygon & line benchmarks
 ├── examples/          # End-to-end GeoTIFF inference, polygon training & road-graph training scripts
 ├── docs/              # Sphinx user guide & API reference
-└── tests/             # 188 unit & integration tests (all runnable on CPU)
+└── tests/             # 347 unit & integration tests (all runnable on CPU)
 ```
 
 </details>
@@ -169,8 +172,16 @@ EarthVec/
 | **Polygon** | `hisup` | [HiSup (ISPRS'23)](https://github.com/SarahwXU/HiSup) | 1-Stage Pure-Python Attraction Field Map + ECA + Concave/Convex Junction Polygonization *(official ckpt compatible)* | `hrnet48/32/18`, `resnet*` | ✅ | [`crowdai`](configs/polygon/hisup_crowdai.yaml) · [`inria`](configs/polygon/hisup_inria.yaml) |
 | **Polygon** | `ffl` | [FFL (CVPR'21)](https://github.com/Lydorn/Polygonization-by-Frame-Field-Learning) | 1-Stage Complex $(c_0, c_2)$ Frame Field + Alignment/Smooth/Coupling Loss + `simple` / `acm` / `asm` | `resnet50/101`, `unet`, `timm` | ✅ | [`crowdai`](configs/polygon/ffl_crowdai.yaml) · [`inria`](configs/polygon/ffl_inria.yaml) |
 | **Polygon** | `seg_polygon` | Built-in | U-Net Segmentation (CE + Dice) + Optional Right-Angle Building Regularization | Any backbone | ✅ | Quick baseline |
+| **Polygon** | `polyworld` | PolyWorld (CVPR 2022) | Vertex Detector + AttentionalGNN + Pure-Torch Sinkhorn → Directed Polygon Cycles | `resnet34/18`, shared backbones | Raw | [`crowdai`](configs/polygon/polyworld_crowdai.yaml) |
+| **Polygon** | `polybuilding` | PolyBuilding (ISPRS 2023) | DETR Queries → Normalized Polygon Coordinates + Corners; Cyclic Hungarian Matching | `resnet34/18`, shared backbones | Raw | [`crowdai`](configs/polygon/polybuilding_crowdai.yaml) |
 | **Line / Graph** | `centerline_vec` | Built-in | Centerline + Orientation Field $(\cos 2\theta, \sin 2\theta)$ + Junctions → Skeleton Graph + Gap Bridging | `resnet34`, `hrnet*` | ✅ | [`spacenet3`](configs/line/centerline_spacenet.yaml) |
 | **Line / Graph** | `graph_vec` | Built-in | Keypoint / Junction Detector + Pairwise Edge Adjacency Classifier → Planar `GraphFeature` | `resnet34`, `swin*` | ✅ | [`cityscale`](configs/line/graphvec_cityscale.yaml) |
+| **Line / Graph** | `sat2graph` | Sat2Graph (ECCV 2020) | Dense Graph Tensor Encoding: Vertices, Offsets, Directional Edges & Vectors | `resnet34/18`, shared backbones | Raw | [`cityscale`](configs/line/sat2graph_cityscale.yaml) |
+| **Line / Graph** | `sam_road` | SAM-Road (CVPR 2024-inspired) | Lightweight Keypoint + Road Dense Decoder; Neighbor Transformer Topology Classifier | `resnet18/34`, `swin_t`; mini `vit_tiny/base` | Raw | [`cityscale`](configs/line/sam_road_cityscale.yaml) |
+
+**Registry count:** 12 names, including `holitracer_seg` and `holitracer_tracer` alongside `holitracer`. The four new method configs use `pretrained: false` for offline initialization; training data and a trained checkpoint are still required. These are EarthVec implementations, not claims of official checkpoint compatibility, SAM weight loading, or paper-level reproduction.
+
+**ONNX scope:** all four new methods export `forward_raw` tensors, with vector decoding in Python. **PolyWorld and SAM-Road also need the SAME TRAINED PyTorch checkpoint alongside ONNX**: their learned GNN/topology decoding heads are not included in the raw exported tensors. See the [model guide](docs/source/models.md) for targets, parameters, and deployment boundaries.
 
 ---
 
@@ -315,17 +326,22 @@ curl -F "file=@tile.tif" "http://localhost:8000/predict?format=gpkg"    -o build
 ## 📊 Datasets & Metrics
 
 <details open>
-<summary><b>📦 14 Registered Benchmarks & Pure-Python Evaluation Suite</b></summary>
+<summary><b>📦 24 Registered Dataset Adapters & Pure-Python Evaluation Suite</b></summary>
 
 | Category | Registered Components |
 | :--- | :--- |
-| **Polygon Datasets** | `coco_polygon`, `crowdai`, `inria`, `spacenet_buildings`, `whu_building`, `glh_water`, `vhr_road`, `large_scene`, `holitracer_h5` |
-| **Line / Road Datasets** | `line_vector`, `spacenet3_roads`, `deepglobe_roads`, `cityscale`, `vhr_road_centerline` |
+| **Polygon: Generic / Cache** | `coco_polygon`, `large_scene`, `holitracer_h5` |
+| **Polygon: Buildings / Damage** | `crowdai`, `inria`, `spacenet_buildings`, `whu_building`, `whu_building_tiles`, `massachusetts_buildings`, `xview2`, `airs`, `open_buildings` |
+| **Polygon: Land Cover / Water / Road Area** | `loveda`, `glh_water`, `vhr_road` |
+| **Line: Generic / Road Networks** | `line_vector`, `spacenet3_roads`, `spacenet5_roads`, `deepglobe_roads`, `massachusetts_roads`, `cityscale`, `global_scale`, `vhr_road_centerline` |
+| **Line: Rivers** | `river_centerline` |
 | **Geo Algebra** | `GeoRasterDataset`, `GeoVectorDataset`, `IntersectionDataset (&)`, `UnionDataset (\|)`, `RandomGeoSampler`, `GridGeoSampler` |
 | **Polygon Metrics (`METRICS["polygon"]`)** | `IoU`, `F1/Dice`, `Boundary IoU`, `COCO AP / AP50 / AP75 / APs / APm / APl / AR` *(no pycocotools required)*, `C-IoU`, `N-ratio`, `PoLiS`, `MTA`, `Junction P/R/F1` |
 | **Line & Graph Metrics (`METRICS["line"]`)** | `Buffer Precision / Recall / F1 / IoU`, `TOPO (P/R/F1)`, `APLS` *(overpass-aware shortest-path similarity)*, `Chamfer`, `Hausdorff` |
 
 </details>
+
+Input layouts and adapter options are listed in the [dataset guide](docs/source/datasets.md). Adapters use local data; CityScale/Global-Scale pickle graphs must come from trusted sources. `open_buildings` pairs local GeoTIFFs with confidence-filtered WKT CSV/GIS footprints and CRS reprojection; `spacenet5_roads` preserves `speed_mph`/`lanes`/`bridge`; `river_centerline` accepts vectors or water masks via `medial_axis` with `mean_width_px`.
 
 ---
 
@@ -338,8 +354,10 @@ curl -F "file=@tile.tif" "http://localhost:8000/predict?format=gpkg"    -o build
 - [x] **HiSup & Frame Field Learning (FFL)** integrated in pure PyTorch/NumPy (exact AFM, complex frame-field losses, `simple`/`acm`/`asm` polygonizers)
 - [x] **Patch-Based & Geo-Algebra Datasets** (`CrowdAI`, `Inria`, `SpaceNet`, `WHU`, `GLH`, `VHR`, `GeoRasterDataset & GeoVectorDataset`)
 - [x] **Line & Road-Network Vectorization** (`LineFeature`/`GraphFeature`, `CenterlineVec`, `GraphVec`, skeleton-graph post-processing, `TOPO`/`APLS`)
-- [x] **Deployment & Tooling** (`earthvec` CLI, verified ONNX/ORT pipeline, FastAPI server, Dockerfile, Sphinx docs & 188 tests)
-- [ ] **Next Wave**: Autoregressive / foundation road & polygon vectorizers (`RNGDet++`, `SAM-Road`, `Pix2Poly`), TensorRT export, and QGIS plugin
+- [x] **Deployment & Tooling** (`earthvec` CLI, verified ONNX/ORT pipeline, FastAPI server, Dockerfile, Sphinx docs & 347 tests)
+- [x] **Four Additional Methods**: PolyWorld, PolyBuilding, Sat2Graph, and CVPR 2024-inspired lightweight SAM-Road; raw ONNX export with Python decoding
+- [x] **Ten Additional Dataset Adapters**: WHU tiles, Massachusetts buildings/roads, xView2, AIRS, LoveDA, Open Buildings, Global-Scale, SpaceNet 5 roads, and river centerlines (24 total)
+- [ ] **Next Wave**: Autoregressive / foundation road & polygon vectorizers (`RNGDet++`, `Pix2Poly`), TensorRT export, and QGIS plugin
 
 ---
 

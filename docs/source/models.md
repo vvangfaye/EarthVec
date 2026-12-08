@@ -7,6 +7,11 @@ and implements three methods:
 - `compute_loss(outputs, batch) -> dict[str, Tensor]` (must contain `"loss"`)
 - `postprocess(outputs, batch) -> list[VectorCollection]` (pixel-space vectors)
 
+There are **exactly 12 model registry entries**: `holitracer`, `holitracer_seg`,
+`holitracer_tracer`, `hisup`, `ffl`, `seg_polygon`, `polyworld`, `polybuilding`,
+`centerline_vec`, `graph_vec`, `sat2graph`, and `sam_road`. The separate HoliTracer
+stages account for the difference between model registrations and method rows.
+
 ## Polygon Vectorization Methods
 
 | Registered Name | Paper / Paradigm | Backbones | Key Features |
@@ -15,13 +20,174 @@ and implements three methods:
 | `hisup` | HiSup (ISPRS 2023) — Hierarchical Supervision + AFM | `hrnet48`, `hrnet32`, `hrnet18`, `resnet*` | Pure-PyTorch/NumPy AFM (no CUDA extension); ECA fusion; official weight loader |
 | `ffl` | Frame Field Learning (CVPR 2021) — Complex `(c0, c2)` Field | `resnet50`, `unet`, `swin*`, `timm` | Full alignment/smoothness/coupling losses; `simple`, `acm`, and `asm` polygonizers |
 | `seg_polygon` | Segmentation + Polygonization Baseline | Any registered backbone | Mask + Dice/CE + optional right-angle building regularization |
+| `polyworld` | PolyWorld (CVPR 2022) | Shared backbones; default `resnet34` | Vertex detection, AttentionalGNN, pure-Torch Sinkhorn, directed polygon cycles |
+| `polybuilding` | PolyBuilding (ISPRS 2023) | Shared backbones | DETR object queries, normalized polygon coordinates and corner scores, cyclic Hungarian matching |
 
 ## Line & Road-Network Vectorization Methods
 
 | Registered Name | Paradigm | Outputs | Post-processing |
 |---|---|---|---|
 | `centerline_vec` | Multi-task Centerline + Orientation Field $(\cos 2\theta, \sin 2\theta)$ + Junction Heatmap | `centerline_logits`, `direction`, `junction_logits` | Skeletonization, junction clustering, spur pruning, direction-guided gap bridging, topology-preserving DP |
-| `graph_vec` | Keypoint / Junction Detection + Pairwise Edge Adjacency Classifier | `node_logits`, `node_offset`, `node_embed` + `score_edges()` | Node NMS, candidate radius pairing, graph edge classification → `GraphFeature` |
+| `graph_vec` | Keypoint / Junction Detection + Pairwise Edge Adjacency Classifier | `node_logits`, `node_offset`, `embedding` + `score_edges()` | Node NMS, candidate radius pairing, graph edge classification → `GraphFeature` |
+| `sat2graph` | Sat2Graph (ECCV 2020) — dense Graph Tensor Encoding (GTE) | `v_logits`, `v_offset`, `e_logits`, `e_vec` | Vertex NMS, projected edge-tip matching, graph compaction; optional polylines |
+| `sam_road` | SAM-Road (CVPR 2024-inspired lightweight implementation) | `keypoint_logits`, `road_logits`, `image_embed` + `score_neighbors()` | Keypoint NMS, neighbor Transformer topology classification, undirected edge aggregation |
+
+## New Methods: Raw Outputs, Targets & Training
+
+The four additions are EarthVec implementations of the stated ideas, not claims of
+paper-level reproduction or official checkpoint compatibility. SAM-Road is a lightweight,
+CVPR 2024-inspired implementation; its mini ViTs are not official SAM encoders and do not
+load SAM weights. References above name venues without implying official code or weights.
+
+### PolyWorld
+
+`forward_raw` returns `vertex_logits [B,1,Hs,Ws]`, bounded `vertex_offset [B,2,Hs,Ws]`,
+`vertex_embed [B,D,Hs,Ws]`, and auxiliary `seg_logits [B,2,H,W]`, where
+`Hs/Ws = ceil(H/W / target_stride)` and offsets are in `[-0.5,0.5]` grid-cell units.
+NMS extracts vertices; `match_vertices()` samples embeddings, runs `AttentionalGNN`,
+refines pixel coordinates, and applies pure-Torch log-Sinkhorn normalization. Directed
+permutation cycles are converted to polygons in Python.
+
+The `polyworld` encoder provides vertex heatmaps/offset masks, a segmentation mask,
+padded `gt_vertices [K,2]`, successor indices `gt_perm [K]`, and `gt_valid [K]`.
+Targets use exterior rings; polygons exceeding the remaining vertex budget are skipped.
+Training combines focal vertex detection, masked offset L1, segmentation CE,
+permutation NLL, and refined-coordinate L1, including training-time vertex jitter.
+
+Key parameters: `backbone`, `pretrained=False`, `in_channels`, `decoder_channels`,
+`embed_dim`, `target_stride=4`, `gnn_layers=4`, `gnn_heads=4`, `sinkhorn_iters=20`,
+`max_vertices=64`, `vertex_threshold=0.2`, `nms_kernel=3`, `min_cycle_len=3`,
+`min_area=4.0`, `perm_threshold=0.1`, `train_vertex_jitter=1.0`, and `loss_weights`.
+Match encoder `target_stride` and `max_vertices` to the model; config overrides may
+use a larger budget or more Sinkhorn iterations than constructor defaults.
+
+### PolyBuilding
+
+DETR-style learned object queries predict per-instance polygons from the backbone's
+coarsest feature map. `forward_raw` emits `class_logits [B,Q,2]` (background/foreground),
+`poly_coords [B,Q,N,2]` normalized to `[0,1]`, `corner_logits [B,Q,N]`, and
+`image_size [B,2]` containing `(height,width)` for decoding without an input batch.
+Python decoding selects instances/corners and rescales coordinates by `(width,height)`.
+The `polybuilding` encoder clips pixel-space polygons to the image,
+resamples exterior rings to `num_vertices` points, and returns `poly_coords [M,N,2]`,
+`corner_targets [M,N]`, `poly_valid [M]`, and `vertex_valid [M,N]`. Coordinates are
+normalized by `(width,height)`; holes are not represented in these targets.
+Cyclic Hungarian matching aligns predicted instances and ring starting points for
+classification, coordinate regression, and corner supervision. Match encoder
+`num_vertices` to the model and use EarthVec `collate_fn` for variable instance counts.
+Key parameters: shared `backbone="resnet34"`, `pretrained=False`, `in_channels=3`,
+`hidden_dim=128`, `num_queries=100`, `num_vertices=64`, `nheads=8`,
+`num_encoder_layers=2`, `num_decoder_layers=3`, `dim_feedforward=512`, `dropout=0.1`,
+`score_threshold=0.5`, `corner_threshold=0.5`, `min_area=4.0`, `category_id=1`,
+`background_weight=0.1`, and `loss_weights` (class 1, coordinates 5, corners 1).
+The query budget limits predictable instances; the vertex budget limits each ring's representation.
+
+### Sat2Graph
+
+GTE represents a graph on a grid with `S=target_stride`, `D=num_directions`,
+`Hs=ceil(H/S)`, and `Ws=ceil(W/S)` (including partial boundary cells). Raw outputs are
+`v_logits [B,1,Hs,Ws]`, `v_offset [B,2,Hs,Ws]`, `e_logits [B,D,Hs,Ws]`, and
+`e_vec [B,2D,Hs,Ws]`. Offsets are relative to grid-cell centers; edge vectors are
+normalized by `max_edge_len`, with both regressions bounded by `tanh`.
+
+The `sat2graph` encoder densifies line/graph edges and supplies `v_target`, `v_offset`,
+`v_mask`, `e_prob`, `e_vec [D,2,Hs,Ws]`, and `e_mask`. Losses combine vertex focal
+(or BCE), masked offset L1, directional edge BCE, and masked edge-vector L1.
+Python decoding performs vertex NMS, projects outgoing tips, matches nearby vertices,
+prefers mutually supported edges, and compacts the graph.
+
+Key parameters: shared `backbone` (default `resnet34`), `pretrained=False`,
+`target_stride=4`, `num_directions=6`, `max_edge_len=24.0`,
+`vertex_threshold=0.35`, `edge_threshold=0.35`, `nms_radius=2` (grid cells),
+`match_radius=10.0` (pixels), `use_focal_loss`, `simplify_tolerance`, `as_lines`,
+and `loss_weights`. Encoder stride, direction count, and vector scale must match;
+`node_spacing=12.0` controls target densification.
+
+### SAM-Road
+
+Choose any registered EarthVec backbone (such as `resnet18`, `resnet34`, or `swin_t`),
+or the local mini `vit_tiny`/`vit_base` backbones. The latter are small convolution/ViT pyramids initialized without SAM
+weights (`pretrained=True` is unsupported for mini ViTs).
+`forward_raw` returns full-resolution `keypoint_logits [B,1,H,W]` and
+`road_logits [B,1,H,W]`, plus stride-4 `image_embed [B,E,Hs,Ws]`.
+
+The `sam_road` encoder extends GraphEncoder with `keypoint_heatmap` and `road_mask`;
+padded `graph_nodes`, `graph_edges`, `num_nodes`, and `num_edges` supervise topology.
+Training combines keypoint focal loss, road BCE, and balanced topology BCE.
+`TopoNetEdgeClassifier` samples features along candidate segments and attends over
+neighbors per source node. Its geometry uses **input-image pixel coordinates**, not
+embedding-grid coordinates. Decoding uses keypoint NMS and `score_neighbors()`,
+then aggregates directed scores into an undirected graph.
+
+Key parameters: `backbone="vit_tiny"`, `pretrained=False`, `decoder_channels`,
+`feat_channels`, `embed_dim`, `edge_hidden`, `num_sample_pts=5`, `edge_radius=40.0`,
+`max_neighbors=8`, `num_heads=4`, `num_layers=2`, `max_nodes=512`,
+`max_train_nodes=512`, `node_threshold=0.3`, `nms_radius=4.0`,
+`edge_threshold=0.5`, `node_jitter`, `as_lines`, and `loss_weights`.
+Encoder `node_spacing`, `sigma`, node/edge budgets, and `line_width` control targets.
+The CityScale config deliberately uses small crops/budgets for an offline lightweight
+baseline, not the official SAM-Road training recipe.
+
+## Building from Config & Training
+
+There are **13 method YAML configs** under `configs/polygon/` and `configs/line/`.
+The four new configs all use `pretrained: false` for offline initialization:
+
+| Method | Config |
+|---|---|
+| `polyworld` | [polyworld_crowdai.yaml](../../configs/polygon/polyworld_crowdai.yaml) |
+| `polybuilding` | [polybuilding_crowdai.yaml](../../configs/polygon/polybuilding_crowdai.yaml) |
+| `sat2graph` | [sat2graph_cityscale.yaml](../../configs/line/sat2graph_cityscale.yaml) |
+| `sam_road` | [sam_road_cityscale.yaml](../../configs/line/sam_road_cityscale.yaml) |
+
+```python
+import torch
+from earthvec.models import build_model
+
+# Offline construction only: random weights are not useful predictions.
+model = build_model({"type": "polyworld", "backbone": "resnet18", "pretrained": False})
+outputs = model.forward_raw(torch.randn(1, 3, 128, 128))
+# With an encoded batch: losses = model.compute_loss(outputs, batch)
+# For inference: model.eval(); vectors = model.postprocess(outputs, batch)
+```
+
+Set `data.train`/`data.val` to local dataset roots, choose matching parameters in the
+`model` and `encoder` sections, and configure optimizer/epochs/batch size in `train`.
+The CLI falls back to `model.default_encoder` if `encoder` is omitted; this selects
+encoder defaults, not automatic synchronization of every model parameter.
+Use `collate_fn` from `earthvec.datasets` for custom DataLoaders.
+
+```bash
+earthvec train --config configs/polygon/polyworld_crowdai.yaml
+earthvec train --config configs/polygon/polybuilding_crowdai.yaml
+earthvec train --config configs/line/sat2graph_cityscale.yaml
+earthvec train --config configs/line/sam_road_cityscale.yaml
+```
+
+See [Datasets & Geospatial Data Layer](datasets.md) for target encoder details.
+
+## ONNX Deployment Boundary
+
+All four new methods export **`forward_raw` only**; polygon/graph reconstruction stays
+in Python. PolyBuilding query decoding and Sat2Graph GTE decoding consume the raw
+predictions. **PolyWorld and SAM-Road require the SAME TRAINED PyTorch checkpoint
+alongside ONNX**: their learned `AttentionalGNN`/matching and `TopoNet` topology heads
+are not included in the raw exported tensors. A freshly initialized postprocessor can
+run but cannot reproduce the trained model's vectors.
+
+```bash
+earthvec export --config configs/polygon/polyworld_crowdai.yaml \
+    --weights polyworld_trained.pth --output polyworld.onnx
+earthvec predict --config configs/polygon/polyworld_crowdai.yaml \
+    --onnx polyworld.onnx --weights polyworld_trained.pth \
+    --input city.tif --output buildings.gpkg
+```
+
+For Python deployment, pass the checkpoint-loaded CPU model as `ORTPredictor`'s
+postprocessor; use the same config and weights that produced the ONNX file.
+Raw-output numerical verification does not establish accuracy or paper reproduction.
+GraphVec likewise exports `embedding`, not a `node_embed` tensor, and its learned edge
+classifier is used by Python post-processing.
 
 ## Registering a Custom Method
 

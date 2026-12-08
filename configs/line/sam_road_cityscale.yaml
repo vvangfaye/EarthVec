@@ -1,0 +1,57 @@
+# CPU-friendly SAMRoad-style baseline for CityScale. MiniViT is lightweight,
+# randomly initialized, and NOT compatible with official SAM pretrained checkpoints.
+model:
+  type: sam_road
+  backbone: vit_tiny          # also vit_base, resnet18, resnet34, or swin_t
+  pretrained: false
+  in_channels: 3
+  decoder_channels: [32, 16, 16]
+  feat_channels: 16
+  embed_dim: 16
+  edge_hidden: 32
+  num_sample_pts: 5
+  num_heads: 4
+  num_layers: 1
+  edge_radius: 40.0
+  max_neighbors: 8
+  max_nodes: 64
+  max_train_nodes: 64
+  node_threshold: 0.3
+  nms_radius: 4.0
+  edge_threshold: 0.5
+  node_jitter: 0.5
+  as_lines: false
+  loss_weights: {keypoint: 1.0, road: 1.0, topology: 1.0}
+
+data:
+  train: {type: cityscale, root: data/cityscale, split: train}
+  val: {type: cityscale, root: data/cityscale, split: val}
+  tile_size: 64
+  normalize: imagenet
+  transforms:
+    - {type: random_flip}
+    - {type: random_rotate90}
+
+encoder:
+  type: sam_road
+  node_spacing: 10.0
+  sigma: 1.5
+  line_width: 3
+  max_nodes: 64
+  max_edges: 128
+
+train:
+  epochs: 100
+  batch_size: 2
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler: cosine
+  amp: false
+  num_workers: 0
+
+infer:
+  tile_size: 64
+  overlap: 16
+  batch_size: 2
+  snap_distance: 4.0

@@ -28,7 +28,7 @@ def build_pipeline_from_config(
     from earthvec.models import build_model
 
     cfg = load_config(config, overrides)
-    model = build_model(cfg.model.to_dict(), checkpoint=weights if not onnx else None)
+    model = build_model(cfg.model.to_dict(), checkpoint=weights)
     if onnx:
         from earthvec.deploy.ort_predictor import ORTPredictor
 
