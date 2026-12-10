@@ -1,4 +1,4 @@
-"""Train a polygon vectorization model (HiSup / FFL / HoliTracer / SegPolygon).
+"""Train a polygon vectorization model (HiSup / FFL / HoliTracer / PolyWorld / PolyBuilding / SegPolygon).
 
 Example:
     python examples/train_polygon.py --config configs/polygon/hisup_crowdai.yaml \
@@ -27,12 +27,15 @@ def main() -> None:
     train_ds, val_ds = build_datasets_from_config(cfg, model)
 
     evaluator = make_model_evaluator("polygon", metrics=["iou", "ap", "ciou", "polis"]) if val_ds is not None else None
-    tcfg = cfg.train.to_dict() if cfg.get("train") else {}
+    tcfg = dict(cfg.train.to_dict()) if cfg.get("train") else {}
+    tcfg.pop("type", None)
+    work_dir = args.work_dir or tcfg.pop("work_dir", None) or "runs/polygon_exp"
+    tcfg.pop("work_dir", None)
     trainer = ev.Trainer(
         model,
         train_ds,
         val_ds,
-        work_dir=args.work_dir,
+        work_dir=work_dir,
         device=args.device,
         evaluator=evaluator,
         config=cfg.to_dict(),

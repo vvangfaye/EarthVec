@@ -113,6 +113,8 @@ class LargeSceneDataset(TiledRasterVectorDataset):
             vector_file=vector_file,
             category_field=category_field,
         )
+        if "mode" not in kwargs and split not in (None, "", "train") and kwargs.get("samples_per_epoch") is None:
+            kwargs["mode"] = "grid"
         super().__init__(images, label_fn, **kwargs)
 
 
@@ -163,6 +165,8 @@ class InriaDataset(LargeSceneDataset):
         **kwargs: Any,
     ) -> None:
         kwargs.setdefault("tile_size", 512)
+        if "mode" not in kwargs and split not in (None, "", "train") and kwargs.get("samples_per_epoch") is None:
+            kwargs["mode"] = "grid"
         self._requested_spe = kwargs.get("samples_per_epoch")
         super().__init__(root, "train" if split in ("train", "val") else split, image_dir="images", label_type="mask", label_dir="gt", **kwargs)
         if split in ("train", "val"):

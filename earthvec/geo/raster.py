@@ -218,7 +218,10 @@ def normalize_image(
     img = image.astype(np.float32)
     valid = None
     if nodata is not None:
-        valid = np.any(image != nodata, axis=-1)
+        if isinstance(nodata, (float, np.floating)) and np.isnan(nodata):
+            valid = np.any(~np.isnan(img), axis=-1)
+        else:
+            valid = np.any(image != nodata, axis=-1)
     if mode == "meanstd":
         if mean is None or std is None:
             raise ValueError("mean and std are required for mode='meanstd'")
@@ -227,7 +230,11 @@ def normalize_image(
         if mode == "percentile":
             for c in range(img.shape[2]):
                 band = img[..., c]
-                vals = band[valid] if valid is not None and valid.any() else band
+                if valid is not None:
+                    vals = band[valid]
+                    vals = vals[~np.isnan(vals)]
+                else:
+                    vals = band[~np.isnan(band)]
                 lo, hi = np.percentile(vals, percentiles) if vals.size else (0.0, 1.0)
                 img[..., c] = np.clip((band - lo) / max(hi - lo, 1e-6), 0, 1)
         else:
@@ -242,6 +249,8 @@ def normalize_image(
             img = (img - m) / s
     if valid is not None:
         img[~valid] = 0
+        if isinstance(nodata, (float, np.floating)) and np.isnan(nodata):
+            img = np.nan_to_num(img, nan=0.0)
     return img
 
 

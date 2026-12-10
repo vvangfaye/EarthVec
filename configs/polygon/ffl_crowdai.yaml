@@ -38,12 +38,14 @@ model:
 data:
   train: {type: crowdai, root: data/crowdai, split: train}
   val: {type: crowdai, root: data/crowdai, split: val}
-  tile_size: 512
   normalize: imagenet
   transforms:
+    - {type: resize, height: 512, width: 512}
     - {type: random_flip}
     - {type: random_rotate90}
     - {type: color_jitter}
+  val_transforms:
+    - {type: resize, height: 512, width: 512}
 
 encoder:
   type: ffl

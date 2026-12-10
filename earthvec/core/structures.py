@@ -566,14 +566,23 @@ class VectorCollection:
         return json.dumps(self.to_geojson_dict())
 
     @classmethod
-    def from_geojson_dict(cls, data: dict, meta: Optional[GeoMeta] = None, coord_space: str = GEO) -> "VectorCollection":
+    def from_geojson_dict(
+        cls,
+        data: dict,
+        meta: Optional[GeoMeta] = None,
+        coord_space: str = GEO,
+        category_field: Optional[str] = None,
+    ) -> "VectorCollection":
         feats: List[VectorFeature] = []
         for item in data.get("features", []):
             if item.get("geometry") is None:
                 continue
             props = dict(item.get("properties") or {})
-            cat = int(props.pop("category_id", 1) or 1)
-            score = float(props.pop("score", 1.0) or 1.0)
+            cat_key = category_field or ("category_id" if "category_id" in props else None)
+            raw_cat = props.pop(cat_key, None) if cat_key else None
+            cat = int(raw_cat) if raw_cat is not None else 1
+            raw_score = props.pop("score", None)
+            score = float(raw_score) if raw_score is not None else 1.0
             props.pop("kind", None)
             geom = shape(item["geometry"])
             for part in _explode(geom, None, keep_multi=True):
@@ -605,8 +614,10 @@ class VectorCollection:
                 continue
             props = {k: v for k, v in row.items() if k != gdf.geometry.name}
             cat_key = category_field or ("category_id" if "category_id" in props else None)
-            cat = int(props.pop(cat_key)) if cat_key and props.get(cat_key) is not None else 1
-            score = float(props.pop("score", 1.0) or 1.0)
+            raw_cat = props.pop(cat_key, None) if cat_key else None
+            cat = int(raw_cat) if raw_cat is not None and raw_cat == raw_cat else 1
+            raw_score = props.pop("score", None)
+            score = float(raw_score) if raw_score is not None and raw_score == raw_score else 1.0
             props.pop("kind", None)
             for part in _explode(geom, None, keep_multi=True):
                 feats.append(feature_from_geometry(part, cat, score, props))

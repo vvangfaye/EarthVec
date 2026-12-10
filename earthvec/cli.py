@@ -42,7 +42,10 @@ def _print_json(obj: Any) -> None:
 
 def build_datasets_from_config(cfg: Any, model: Any = None):
     """Build ``(train_dataset, val_dataset)`` from the ``data`` / ``encoder`` config sections."""
+    from earthvec.core.registry import DATASETS
     from earthvec.datasets import build_dataset
+    from earthvec.datasets.base import TiledRasterVectorDataset, VectorPatchDataset
+    from earthvec.datasets.line.base import LineVectorDataset
 
     data = cfg.get("data", {}) or {}
     enc = cfg.get("encoder")
@@ -55,26 +58,49 @@ def build_datasets_from_config(cfg: Any, model: Any = None):
     if model is not None and getattr(model, "requires_multiscale_context", False):
         common["multiscale_factors"] = list(model.multiscale_factors)
 
+    def _unwrap_transforms(seq: Any) -> Any:
+        return [t.to_dict() if hasattr(t, "to_dict") else t for t in seq] if seq else None
+
     def _one(section: str, transforms: Any) -> Any:
         dcfg = data.get(section)
         if not dcfg:
             return None
         d = dcfg.to_dict() if hasattr(dcfg, "to_dict") else dict(dcfg)
-        if "tile_size" in data and "tile_size" not in d and d.get("type") not in ("coco_polygon", "crowdai"):
+        ds_cls = DATASETS.get(d["type"]) if isinstance(d.get("type"), str) and d["type"] in DATASETS else None
+        if section == "val" and isinstance(ds_cls, type):
+            if issubclass(ds_cls, TiledRasterVectorDataset):
+                if "mode" not in d and "samples_per_epoch" not in d:
+                    d["mode"] = "grid"
+            elif issubclass(ds_cls, LineVectorDataset):
+                if "crop_mode" not in d and "mode" not in d and "samples_per_epoch" not in d:
+                    d["crop_mode"] = "grid"
+            elif issubclass(ds_cls, VectorPatchDataset):
+                d.setdefault("random_crop", False)
+        added_tile_size = False
+        if "tile_size" in data and "tile_size" not in d:
             d["tile_size"] = data["tile_size"]
+            added_tile_size = True
         kwargs = dict(common)
-        if transforms is not None:
+        if transforms is not None and "transforms" not in d:
             kwargs["transforms"] = transforms
-        if "multiscale_factors" in kwargs:
-            try:
-                return build_dataset(d, **kwargs)
-            except TypeError:
+        try:
+            return build_dataset(d, **kwargs)
+        except TypeError:
+            if "multiscale_factors" in kwargs:
                 kwargs.pop("multiscale_factors")
-        return build_dataset(d, **kwargs)
+                try:
+                    return build_dataset(d, **kwargs)
+                except TypeError:
+                    if not added_tile_size:
+                        raise
+            elif not added_tile_size:
+                raise
+            d.pop("tile_size", None)
+            return build_dataset(d, **kwargs)
 
-    tr = data.get("transforms")
-    tr = [t.to_dict() if hasattr(t, "to_dict") else t for t in tr] if tr else None
-    return _one("train", tr), _one("val", None)
+    tr = _unwrap_transforms(data.get("transforms"))
+    val_tr = _unwrap_transforms(data.get("val_transforms"))
+    return _one("train", tr), _one("val", val_tr)
 
 
 # ---------------------------------------------------------------------------- #
@@ -264,6 +290,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
     res = evaluate_files(args.pred, args.gt, task=args.task, metrics=metrics, raster=args.raster)
     _print_json(res)
     if args.output:
+        os.makedirs(os.path.dirname(os.path.abspath(args.output)) or ".", exist_ok=True)
         with open(args.output, "w", encoding="utf-8") as f:
             json.dump(res, f, indent=2)
     return 0

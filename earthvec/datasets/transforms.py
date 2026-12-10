@@ -213,6 +213,20 @@ class Resize:
             return sample
         _apply_img(sample, lambda x: _resize(x, self.tw, self.th))
         _map_vectors(sample, lambda c: c * np.array([self.tw / w, self.th / h]))
+        if sample.get("meta") is not None:
+            meta = sample["meta"].copy()
+            if meta.transform is not None:
+                from affine import Affine
+
+                scale = Affine.scale(w / self.tw, h / self.th)
+                try:
+                    meta.transform = meta.transform @ scale
+                except TypeError:  # older affine versions
+                    meta.transform = meta.transform * scale
+            meta.height, meta.width = self.th, self.tw
+            sample["meta"] = meta
+            if sample.get("vectors") is not None:
+                sample["vectors"].meta = meta
         return sample
 
 

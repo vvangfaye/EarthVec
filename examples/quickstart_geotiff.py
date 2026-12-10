@@ -16,7 +16,14 @@ from earthvec.viz import draw_vectors, save_overlay
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Vectorize a GeoTIFF with EarthVec")
-    parser.add_argument("--model", default="hisup", help="Registered model name (hisup, ffl, holitracer, seg_polygon, centerline_vec, graph_vec)")
+    parser.add_argument(
+        "--model",
+        default="hisup",
+        help=(
+            "Registered model name (hisup, ffl, holitracer, polyworld, polybuilding, "
+            "seg_polygon, sat2graph, sam_road, centerline_vec, graph_vec)"
+        ),
+    )
     parser.add_argument("--backbone", default="hrnet48", help="Backbone name")
     parser.add_argument("--weights", default=None, help="Checkpoint path")
     parser.add_argument("--input", required=True, help="Input raster (GeoTIFF / PNG)")

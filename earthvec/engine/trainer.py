@@ -164,7 +164,11 @@ class Trainer:
         self.scheduler = self._build_scheduler(
             scheduler, steps_per_epoch, warmup_epochs, min_lr_ratio, step_size, gamma
         )
-        self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp)
+        self.scaler = (
+            torch.amp.GradScaler("cuda", enabled=self.amp)
+            if hasattr(torch.amp, "GradScaler")
+            else torch.cuda.amp.GradScaler(enabled=self.amp)
+        )
 
         self.epoch = 0
         self.global_step = 0
@@ -255,6 +259,7 @@ class Trainer:
         sums: Dict[str, float] = {}
         n = 0
         self.optimizer.zero_grad(set_to_none=True)
+        pending = 0
         for i, batch in enumerate(self.train_loader):
             if self.max_steps_per_epoch and i >= self.max_steps_per_epoch * self.accumulate_steps:
                 break
@@ -266,16 +271,10 @@ class Trainer:
             if not torch.isfinite(loss):
                 raise FloatingPointError(f"Non-finite loss at step {self.global_step}: {losses}")
             self.scaler.scale(loss).backward()
-            if (i + 1) % self.accumulate_steps == 0:
-                if self.grad_clip:
-                    self.scaler.unscale_(self.optimizer)
-                    torch.nn.utils.clip_grad_norm_(self.raw_model.parameters(), self.grad_clip)
-                self.scaler.step(self.optimizer)
-                self.scaler.update()
-                self.optimizer.zero_grad(set_to_none=True)
-                if self.scheduler is not None:
-                    self.scheduler.step()
-                self.global_step += 1
+            pending += 1
+            if pending == self.accumulate_steps:
+                self._optimizer_step()
+                pending = 0
             for k, v in losses.items():
                 if isinstance(v, torch.Tensor) and v.numel() == 1:
                     sums[k] = sums.get(k, 0.0) + float(v.detach())
@@ -286,14 +285,27 @@ class Trainer:
                     self.epoch + 1,
                     i + 1,
                     len(self.train_loader),
-                    float(losses["loss"]),
+                    float(losses["loss"].detach()),
                     self.optimizer.param_groups[0]["lr"],
                 )
             self._call(
                 "on_step_end",
                 {k: float(v.detach()) for k, v in losses.items() if isinstance(v, torch.Tensor) and v.numel() == 1},
             )
+        if pending > 0:
+            self._optimizer_step()
         return self._reduce({k: v / max(n, 1) for k, v in sums.items()})
+
+    def _optimizer_step(self) -> None:
+        if self.grad_clip:
+            self.scaler.unscale_(self.optimizer)
+            torch.nn.utils.clip_grad_norm_(self.raw_model.parameters(), self.grad_clip)
+        self.scaler.step(self.optimizer)
+        self.scaler.update()
+        self.optimizer.zero_grad(set_to_none=True)
+        if self.scheduler is not None:
+            self.scheduler.step()
+        self.global_step += 1
 
     @torch.no_grad()
     def validate(self) -> Dict[str, float]:
@@ -304,7 +316,7 @@ class Trainer:
         for batch in self.val_loader:
             batch = _move(batch, self.device)
             with torch.autocast(self.device.type, enabled=self.amp):
-                outputs = self.raw_model.forward_raw(batch["image"])
+                outputs = self.raw_model(batch)
                 try:
                     losses = self.raw_model.compute_loss(outputs, batch)
                 except (KeyError, TypeError):
@@ -335,17 +347,17 @@ class Trainer:
         with open(os.path.join(self.work_dir, "log.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
         logger.info("epoch %s: %s", record["epoch"], {k: round(v, 5) if isinstance(v, float) else v for k, v in record.items()})
-        value = record.get(self.monitor, record.get("train_loss"))
-        improved = False
+        value = record.get(self.monitor)
+        if value is None and self.val_loader is None:
+            value = record.get("train_loss")
         if value is not None:
-            if self.best is None or (value < self.best if self.monitor_mode == "min" else value > self.best):
+            improved = self.best is None or (value < self.best if self.monitor_mode == "min" else value > self.best)
+            if improved:
                 self.best = float(value)
-                improved = True
-        if improved:
-            self.bad_epochs = 0
-            self.save(os.path.join(self.work_dir, "best.pth"))
-        else:
-            self.bad_epochs += 1
+                self.bad_epochs = 0
+                self.save(os.path.join(self.work_dir, "best.pth"))
+            else:
+                self.bad_epochs += 1
         if (self.epoch + 1) % self.save_interval == 0:
             self.save(os.path.join(self.work_dir, "last.pth"))
         return bool(self.patience and self.bad_epochs >= self.patience)

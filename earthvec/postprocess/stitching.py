@@ -143,6 +143,8 @@ class PolygonStitcher:
             covered = False
             if tree is not None:
                 for j in tree.query(f.geometry):
+                    if kept[j].category_id != f.category_id:
+                        continue
                     inter = f.geometry.intersection(kept_geoms[j]).area
                     if inter >= 0.5 * f.geometry.area:
                         covered = True

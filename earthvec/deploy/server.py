@@ -10,6 +10,7 @@ network with ONNXRuntime.
 """
 
 import os
+import shutil
 import tempfile
 from typing import Any, Dict, Optional
 
@@ -50,7 +51,7 @@ def build_pipeline_from_config(
 
 def create_app(pipeline: Any = None, config: Optional[str] = None, weights: Optional[str] = None, onnx: Optional[str] = None):
     """Build the FastAPI application (lazily creating the pipeline from env vars)."""
-    from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+    from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, UploadFile
     from fastapi.responses import FileResponse, JSONResponse
 
     app = FastAPI(title="EarthVec vectorization service", version="0.2.0")
@@ -73,6 +74,7 @@ def create_app(pipeline: Any = None, config: Optional[str] = None, weights: Opti
 
     @app.post("/predict")
     async def predict(
+        background_tasks: BackgroundTasks,
         file: UploadFile = File(...),
         format: str = Query("geojson", pattern="^(geojson|gpkg|shp)$"),
         min_score: float = Query(0.0, ge=0.0, le=1.0),
@@ -80,27 +82,34 @@ def create_app(pipeline: Any = None, config: Optional[str] = None, weights: Opti
         pipe = get_pipeline()
         suffix = os.path.splitext(file.filename or "upload.tif")[1] or ".tif"
         tmpdir = tempfile.mkdtemp(prefix="earthvec_")
-        src = os.path.join(tmpdir, "input" + suffix)
-        with open(src, "wb") as f:
-            f.write(await file.read())
+        keep_tmpdir = False
         try:
-            vectors = pipe.predict_raster(src)
-        except Exception as e:  # pragma: no cover - surfaced to client
-            raise HTTPException(400, f"Inference failed: {e}") from e
-        if min_score > 0:
-            vectors = vectors.with_min_score(min_score)
-        if format == "geojson":
-            return JSONResponse(vectors.to_geojson_dict())
-        if format == "shp":
-            import shutil
-
-            shp_dir = os.path.join(tmpdir, "shp")
-            vectors.save(os.path.join(shp_dir, "result.shp"))
-            archive = shutil.make_archive(os.path.join(tmpdir, "result_shp"), "zip", shp_dir)
-            return FileResponse(archive, filename="result_shp.zip", media_type="application/zip")
-        out = os.path.join(tmpdir, f"result.{format}")
-        vectors.save(out)
-        return FileResponse(out, filename=os.path.basename(out), media_type="application/geopackage+sqlite3")
+            src = os.path.join(tmpdir, "input" + suffix)
+            with open(src, "wb") as f:
+                f.write(await file.read())
+            try:
+                vectors = pipe.predict_raster(src)
+            except Exception as e:  # pragma: no cover - surfaced to client
+                raise HTTPException(400, f"Inference failed: {e}") from e
+            if min_score > 0:
+                vectors = vectors.with_min_score(min_score)
+            if format == "geojson":
+                return JSONResponse(vectors.to_geojson_dict())
+            if format == "shp":
+                shp_dir = os.path.join(tmpdir, "shp")
+                vectors.save(os.path.join(shp_dir, "result.shp"))
+                archive = shutil.make_archive(os.path.join(tmpdir, "result_shp"), "zip", shp_dir)
+                background_tasks.add_task(shutil.rmtree, tmpdir, ignore_errors=True)
+                keep_tmpdir = True
+                return FileResponse(archive, filename="result_shp.zip", media_type="application/zip")
+            out = os.path.join(tmpdir, f"result.{format}")
+            vectors.save(out)
+            background_tasks.add_task(shutil.rmtree, tmpdir, ignore_errors=True)
+            keep_tmpdir = True
+            return FileResponse(out, filename=os.path.basename(out), media_type="application/geopackage+sqlite3")
+        finally:
+            if not keep_tmpdir:
+                shutil.rmtree(tmpdir, ignore_errors=True)
 
     return app
 

@@ -21,11 +21,13 @@ model:
 data:
   train: {type: crowdai, root: data/crowdai, split: train}
   val: {type: crowdai, root: data/crowdai, split: val}
-  tile_size: 512             # CrowdAI 300 px tiles are resized to 512 as in the paper
   normalize: {mode: meanstd, mean: [109.730, 103.832, 98.681], std: [22.275, 22.124, 23.229]}
   transforms:
+    - {type: resize, height: 512, width: 512}   # CrowdAI 300 px tiles resized to 512 as in the paper
     - {type: random_flip}
     - {type: random_rotate90}
+  val_transforms:
+    - {type: resize, height: 512, width: 512}
 
 encoder:
   type: hisup

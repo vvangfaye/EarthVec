@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any, Optional
 
 import numpy as np
@@ -9,14 +10,24 @@ import numpy as np
 from earthvec.core.structures import GEO, GeoMeta, VectorCollection
 
 
+@lru_cache(maxsize=128)
+def _cached_transformer(src_crs: Any, dst_crs: Any):
+    from pyproj import Transformer
+
+    return Transformer.from_crs(src_crs, dst_crs, always_xy=True)
+
+
 def reproject_coords(coords: np.ndarray, src_crs: Any, dst_crs: Any) -> np.ndarray:
     """Reproject an ``(N, 2)`` coordinate array between CRSs with pyproj."""
     from pyproj import Transformer
 
-    tr = Transformer.from_crs(src_crs, dst_crs, always_xy=True)
     coords = np.asarray(coords, dtype=np.float64)
     if coords.size == 0:
         return coords.copy()
+    try:
+        tr = _cached_transformer(src_crs, dst_crs)
+    except TypeError:
+        tr = Transformer.from_crs(src_crs, dst_crs, always_xy=True)
     x, y = tr.transform(coords[..., 0], coords[..., 1])
     return np.stack([x, y], axis=-1)
 

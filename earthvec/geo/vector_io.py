@@ -124,7 +124,7 @@ def load_vectors(
         else:
             if _has_geopandas() and data.get("crs") is not None:
                 return _load_with_geopandas(path, meta, to_pixel, category_field, layer)
-            vc = VectorCollection.from_geojson_dict(data, meta=meta, coord_space=GEO)
+            vc = VectorCollection.from_geojson_dict(data, meta=meta, coord_space=GEO, category_field=category_field)
             if meta is not None and meta.crs is None and meta.transform is None:
                 vc.coord_space = PIXEL
             return vc.to_pixel(meta) if to_pixel and vc.coord_space == GEO else vc

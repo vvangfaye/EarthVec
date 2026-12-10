@@ -131,8 +131,16 @@ class GeoInferencePipeline:
             x_off, y_off = 0, 0
             H, W = full_meta.height, full_meta.width
             if region is not None:
-                x_off, y_off = int(region.minx), int(region.miny)
-                W, H = int(np.ceil(region.maxx)) - x_off, int(np.ceil(region.maxy)) - y_off
+                x_off = max(0, int(np.floor(region.minx)))
+                y_off = max(0, int(np.floor(region.miny)))
+                x1 = min(full_meta.width, int(np.ceil(region.maxx)))
+                y1 = min(full_meta.height, int(np.ceil(region.maxy)))
+                W, H = max(0, x1 - x_off), max(0, y1 - y_off)
+                if W == 0 or H == 0:
+                    empty = VectorCollection([], full_meta, "geo" if (to_geo and full_meta.transform is not None) else "pixel")
+                    if output:
+                        empty.save(output)
+                    return empty
             grid = TileGrid(H, W, self.tile_size, self.overlap, self.factors)
             preds: List[Tuple[Tile, VectorCollection]] = []
             tiles = list(grid)
@@ -218,6 +226,8 @@ class GeoInferencePipeline:
 def _is_empty(arr: np.ndarray, nodata: Optional[float]) -> bool:
     a = arr[0] if arr.ndim == 4 else arr
     if nodata is not None:
+        if isinstance(nodata, (float, np.floating)) and np.isnan(nodata):
+            return bool(np.all(np.isnan(a)))
         return bool(np.all(a == nodata))
     return bool(a.max() == a.min() == 0)
 

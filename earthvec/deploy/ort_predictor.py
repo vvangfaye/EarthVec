@@ -12,6 +12,15 @@ import torch
 from earthvec.core.structures import VectorCollection
 
 
+def _postprocessor_device(postprocessor: Any) -> torch.device:
+    if isinstance(postprocessor, torch.nn.Module):
+        for p in postprocessor.parameters():
+            return p.device
+        for b in postprocessor.buffers():
+            return b.device
+    return torch.device("cpu")
+
+
 class ORTPredictor:
     """Run ``forward_raw`` with ONNXRuntime and decode with the Python post-processor.
 
@@ -56,8 +65,13 @@ class ORTPredictor:
         return {n: torch.from_numpy(o) for n, o in zip(self.output_names, outs)}
 
     def postprocess(self, outputs: Dict[str, torch.Tensor], batch: Optional[Dict[str, Any]] = None) -> List[VectorCollection]:
-        if batch is not None and isinstance(batch.get("image"), torch.Tensor):
-            batch = dict(batch, image=batch["image"].cpu())
+        target_device = _postprocessor_device(self.postprocessor)
+        outputs = {
+            k: (v.to(target_device) if isinstance(v, torch.Tensor) and v.device != target_device else v)
+            for k, v in outputs.items()
+        }
+        if batch is not None and isinstance(batch.get("image"), torch.Tensor) and batch["image"].device != target_device:
+            batch = dict(batch, image=batch["image"].to(target_device))
         with torch.no_grad():
             return self.postprocessor.postprocess(outputs, batch)
 
@@ -69,9 +83,13 @@ class ORTPredictor:
 
     # make it usable where a torch module is expected by the pipeline
     def to(self, *args: Any, **kwargs: Any) -> "ORTPredictor":
+        if isinstance(self.postprocessor, torch.nn.Module):
+            self.postprocessor.to(*args, **kwargs)
         return self
 
     def eval(self) -> "ORTPredictor":
+        if isinstance(self.postprocessor, torch.nn.Module):
+            self.postprocessor.eval()
         return self
 
 
