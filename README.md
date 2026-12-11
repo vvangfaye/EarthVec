@@ -236,6 +236,58 @@ curl -F "file=@tile.tif" "http://localhost:8000/predict?format=gpkg" -o building
 
 </details>
 
+### GPU Inference with ORTPredictor
+
+Use the same model config and checkpoint as the ONNX export. These examples keep `forward_raw` outputs on CUDA for the GPU postprocessor. The second session gives TensorRT priority, with CUDA and CPU as fallbacks. [TensorRT EP options](https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html)
+
+```python
+from earthvec import build_model
+from earthvec.core.config import load_config
+from earthvec.deploy import ORTPredictor
+
+cfg = load_config("configs/polygon/hisup_crowdai.yaml")
+model = build_model(cfg.model.to_dict(), checkpoint="hisup.pth", pretrained=False).to("cuda:0")
+fallback = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+options = dict(use_iobinding=True, cudnn_conv_algo_search="HEURISTIC", use_tf32=False)
+
+cuda = ORTPredictor("hisup.onnx", model, providers=fallback, **options)
+trt = ORTPredictor(
+    "hisup.onnx",
+    model,
+    providers=[
+        ("TensorrtExecutionProvider", {
+            "trt_fp16_enable": True,
+            "trt_engine_cache_enable": True,
+            "trt_engine_cache_path": "./trt-cache/hisup",
+        }),
+        *fallback,
+    ],
+    **options,
+)
+```
+
+### Deployment Benchmarks
+
+**2026-12-11 · NVIDIA L20 48 GB · `6eda810` · PyTorch 2.6.0 / ONNX Runtime 1.23.2 / TensorRT 10.16.** Each cell reports **B=1 mean latency (ms) / B=4 throughput (tiles/s)** on synthetic 512 × 512 inputs to `forward_raw`. HoliTracer uses three views per tile. Timing excludes engine build, vector decoding, stitching, and raster I/O. **—** indicates no TensorRT measurement in the raw data.
+
+| Method | Backbone | PyTorch AMP FP16 | ORT CUDA FP32 + IOBinding | TensorRT EP FP16 + IOBinding |
+| :--- | :--- | ---: | ---: | ---: |
+| `seg_polygon` | `resnet34` | 3.230 / 428.64 | 3.764 / 305.60 | 1.233 / 1051.79 |
+| `hisup` | `hrnet48` | 20.589 / 97.91 | 17.940 / 61.23 | 6.864 / 195.03 |
+| `ffl` | `resnet101` | 8.025 / 170.40 | 8.604 / 116.75 | 2.741 / 426.97 |
+| `holitracer_swin_t` | `swin_t` | 27.129 / 67.68 | 31.781 / 35.03 | 8.652 / 128.48 |
+| `holitracer_swin_l` | `swin_l` | 54.062 / 20.81 | 85.102 / 11.51 | 23.425 / 44.75 |
+| `polybuilding` | `resnet18` | 3.862 / 1003.31 | 1.858 / 1081.68 | 0.811 / 2986.30 |
+| `polyworld` | `resnet18` | 1.939 / 1377.30 | 1.707 / 1005.05 | — |
+| `centerline_vec` | `resnet34` | 4.549 / 238.21 | 6.226 / 152.71 | — |
+| `graph_vec` | `resnet34` | 4.638 / 228.69 | 6.538 / 145.81 | 2.047 / 559.08 |
+| `sat2graph` | `resnet18` | 1.888 / 1399.28 | 1.687 / 1016.22 | — |
+| `sam_road` | `vit_tiny` | 1.465 / 2729.03 | 0.847 / 2550.35 | 0.454 / 6823.65 |
+
+- **CUDA graph checks** · Optimized CUDA EP graphs for both HoliTracer variants and PolyBuilding contained zero `Memcpy` nodes. HiSup, FFL, and PolyBuilding also ran with `HEURISTIC` and `use_tf32=False` at B=1 and B=4.
+- **RTX 6000 Ada scaling** · Two 48 GB GPUs at B=4 per GPU reached approximately **1.98×** aggregate throughput over one GPU (HiSup 1.977×, FFL 1.978×). On one GPU, B=1 ORT CUDA IOBinding was 14.61–39.09× faster than 16-thread ORT CPU across the models.
+- **CPU stitching and streaming** · `PolygonStitcher` took **1.00 s** on a 32 × 32 grid (1,024 tiles). STRtree `LineStitcher` took **1.51 s** on a 64 × 64 grid (4,096 tiles), **4.06×** faster than `329f0c8`. The windowed pipeline with a threshold-based detector on a synthetic 8,192 × 8,192 GeoTIFF finished at **503.3 MB RSS**.
+
 ---
 
 <a id="citation"></a>
