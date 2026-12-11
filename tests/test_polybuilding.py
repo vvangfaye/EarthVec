@@ -193,13 +193,20 @@ def test_loss_shift_alignment_and_invalid_vertex_padding():
 
 
 def test_onnx_export_dynamic_batch_size_and_parity(tmp_path):
-    pytest.importorskip("onnx")
+    onnx = pytest.importorskip("onnx")
     pytest.importorskip("onnxruntime")
     model = build_model(SMALL)
     path = str(tmp_path / "polybuilding.onnx")
     metadata = export_onnx(model, path, tile_size=64, dynamic_size=True)
-    assert metadata["max_abs_error"] < 1e-3
-    assert verify_onnx(path, model, torch.randn(2, 3, 65, 81), metadata["output_names"]) < 1e-3
+    assert metadata["max_abs_error"] < 1e-6
+    graph = onnx.load(path)
+    onnx.checker.check_model(graph)
+    assert not any("Memcpy" in node.op_type for node in graph.graph.node)
+    image = torch.randn(2, 3, 65, 81)
+    assert verify_onnx(path, model, image, metadata["output_names"]) < 1e-6
+    with torch.no_grad():
+        size = model.forward_raw(image)["image_size"]
+    torch.testing.assert_close(size, torch.tensor([[65, 81], [65, 81]], dtype=image.dtype), rtol=0, atol=0)
     assert metadata["output_names"] == ["class_logits", "poly_coords", "corner_logits", "image_size"]
 
 

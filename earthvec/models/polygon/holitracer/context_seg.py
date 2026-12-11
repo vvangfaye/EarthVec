@@ -118,6 +118,25 @@ class GlobalContextModule(nn.Module):
     @staticmethod
     def cross_attend(q: Tensor, kv: Tensor, attention: nn.MultiheadAttention) -> Tensor:
         _, c, h, w = q.shape
+        if torch.onnx.is_in_onnx_export():
+            # MHA's default SDPA export computes the scale from Shape(query)
+            # at runtime for each of the six attention calls. Head width is fixed
+            # by the checkpoint. Keep shape tensors out of the attention math.
+            batch = q.shape[0]
+            heads, width = attention.num_heads, attention.head_dim
+            q_weight, kv_weight = attention.in_proj_weight.split([attention.embed_dim, 2 * attention.embed_dim])
+            q_bias, kv_bias = attention.in_proj_bias.split([attention.embed_dim, 2 * attention.embed_dim])
+            query = F.linear(q.flatten(2).transpose(1, 2), q_weight, q_bias)
+            key, value = F.linear(kv.flatten(2).transpose(1, 2), kv_weight, kv_bias).chunk(2, dim=-1)
+
+            def split_heads(x: Tensor) -> Tensor:
+                return x.reshape(batch, -1, heads, width).transpose(1, 2)
+
+            scale = width ** -0.25
+            scores = (split_heads(query) * scale) @ (split_heads(key).transpose(-2, -1) * scale)
+            attended = scores.softmax(-1) @ split_heads(value)
+            out = attention.out_proj(attended.transpose(1, 2).reshape(batch, -1, attention.embed_dim))
+            return out.transpose(1, 2).reshape(batch, attention.embed_dim, h, w)
         qs = q.flatten(2).permute(2, 0, 1)
         kvs = kv.flatten(2).permute(2, 0, 1)
         out, _ = attention(qs, kvs, kvs, need_weights=False)
@@ -149,16 +168,13 @@ def _adaptive_avg_pool2d(x: Tensor, pool: nn.AdaptiveAvgPool2d) -> Tensor:
         return x
 
     def _weights(inp: int, out: int) -> Tensor:
-        rows = []
-        for i in range(out):
-            s = (i * inp) // out
-            e = ((i + 1) * inp + out - 1) // out
-            row = [0.0] * inp
-            val = 1.0 / (e - s)
-            for j in range(s, e):
-                row[j] = val
-            rows.append(row)
-        return torch.tensor(rows, dtype=x.dtype, device=x.device)
+        bins = torch.arange(out, device=x.device)[:, None]
+        positions = torch.arange(inp, device=x.device)
+        starts = (bins * inp) // out
+        stops = ((bins + 1) * inp + out - 1) // out
+        # Round each reciprocal once, just like the original constant matrix.
+        weights = (stops - starts).to(torch.float64).reciprocal().to(x.dtype)
+        return ((positions >= starts) & (positions < stops)).to(x.dtype) * weights
 
     return torch.matmul(_weights(h, oh), torch.matmul(x, _weights(w, ow).t()))
 

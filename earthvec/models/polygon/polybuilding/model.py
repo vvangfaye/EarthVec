@@ -53,13 +53,20 @@ class PolyBuildingVectorizer(BasePolygonVectorizer):
     def forward_raw(self, image: Tensor) -> dict[str, Tensor]:
         features = self.input_proj(self.backbone(image)[-1])
         queries = self.transformer(features)
-        size = torch._shape_as_tensor(image)[-2:].to(image)
+        if torch.onnx.is_in_onnx_export() or torch.jit.is_tracing():
+            # Keep dynamic H/W in the data graph. Exporting Shape -> Cast
+            # makes CPU shape metadata a floating-point CUDA input.
+            height = torch.ones_like(image[:, 0, :, 0], dtype=torch.int64).sum(1)
+            width = torch.ones_like(image[:, 0, 0, :], dtype=torch.int64).sum(1)
+            size = torch.stack((height, width), dim=1).to(image.dtype)
+        else:
+            size = image.new_tensor(image.shape[-2:]).expand(image.shape[0], -1)
         return {
             "class_logits": self.class_head(queries),
             "poly_coords": self.coord_head(queries).reshape(image.shape[0], self.num_queries,
                                                           self.num_vertices, 2).sigmoid(),
             "corner_logits": self.corner_head(queries),
-            "image_size": size[None].expand(image.shape[0], -1),
+            "image_size": size,
         }
 
     def compute_loss(self, outputs: dict[str, Tensor], batch: dict) -> dict[str, Tensor]:

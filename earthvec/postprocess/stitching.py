@@ -255,7 +255,7 @@ class LineStitcher:
             for y in (c.miny, c.maxy):
                 if 0 < y < height:
                     seam_lines.append(LineString([(c.minx, y), (c.maxx, y)]))
-        seams = unary_union(seam_lines) if seam_lines else None
+        seams = shapely.STRtree(seam_lines) if seam_lines else None
 
         feats: List[VectorFeature] = []
         for cat, lines in by_cat.items():
@@ -273,13 +273,22 @@ class LineStitcher:
     def _snap(self, lines: List[LineString], seams) -> List[LineString]:
         if seams is None or not lines:
             return lines
-        ends: List[Tuple[int, int, np.ndarray]] = []  # (line idx, 0|-1, xy)
-        for i, l in enumerate(lines):
-            coords = np.asarray(l.coords)
-            for k in (0, -1):
-                p = coords[k]
-                if seams.distance(shapely.Point(p)) <= 1e-6 + 0.5:
-                    ends.append((i, k, p))
+        coords = [np.asarray(line.coords) for line in lines]
+        endpoints = np.concatenate([c[[0, -1], :2] for c in coords])
+        # Distance to a union is the minimum distance to any member. Nearest
+        # queries prune by the exact radius and work with GEOS versions before 3.10.
+        radius = 0.5 + 1e-6
+        indices, distances = seams.query_nearest(
+            shapely.points(endpoints), max_distance=radius, all_matches=False, return_distance=True
+        )
+        # Preserve the original line/endpoint order independently of tree traversal.
+        on_seam = np.zeros(len(endpoints), dtype=bool)
+        on_seam[indices[0, distances <= radius]] = True
+        ends = []
+        for index in np.flatnonzero(on_seam):
+            line_index, side = divmod(int(index), 2)
+            k = (0, -1)[side]
+            ends.append((line_index, k, coords[line_index][k]))
         if len(ends) < 2:
             return lines
         pts = np.array([e[2] for e in ends])
@@ -293,7 +302,7 @@ class LineStitcher:
         clusters: Dict[int, List[int]] = {}
         for i in range(len(ends)):
             clusters.setdefault(uf.find(i), []).append(i)
-        new_coords = [np.asarray(l.coords).copy() for l in lines]
+        new_coords = [c.copy() for c in coords]
         for members in clusters.values():
             if len(members) < 2:
                 continue
@@ -301,7 +310,7 @@ class LineStitcher:
             for m in members:
                 i, k, _ = ends[m]
                 new_coords[i][k] = target
-        return [LineString(c) for c in new_coords if len(c) >= 2 and LineString(c).length > 0]
+        return [line for line in map(LineString, new_coords) if line.length > 0]
 
 
 def _lines(g) -> List[LineString]:

@@ -202,11 +202,17 @@ def test_holitracer_seg_train_and_postprocess(backbone, use_context):
 )
 def test_holitracer_seg_onnx_export(tmp_path, backbone, use_context):
     ort = pytest.importorskip("onnxruntime")
+    onnx = pytest.importorskip("onnx")
     model = HoliTracerSeg(backbone=backbone, pretrained=False, use_context=use_context, fpn_dim=32).eval()
     onnx_path = str(tmp_path / f"seg_{'ctx' if use_context else 'single'}.onnx")
     meta = export_onnx(model, onnx_path, tile_size=64, batch_size=1, verify=True, atol=1e-3, rtol=1e-3)
     assert meta["output_names"] == ["seg_logits"]
-    assert meta["max_abs_error"] < 1e-3
+    assert meta["max_abs_error"] < 1e-6
+    graph = onnx.load(onnx_path)
+    onnx.checker.check_model(graph)
+    assert not any("Memcpy" in node.op_type for node in graph.graph.node)
+    # Shape-derived attention scales used to export Sqrt nodes inside MHA.
+    assert not any(node.op_type == "Sqrt" and "/gcm/" in node.name for node in graph.graph.node)
 
     # Also verify dynamic batch=2 works in ONNXRuntime
     sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
@@ -215,7 +221,27 @@ def test_holitracer_seg_onnx_export(tmp_path, backbone, use_context):
     ort_out = sess.run(["seg_logits"], {"image": x2.numpy()})[0]
     with torch.no_grad():
         ref_out = model.forward_raw(x2)["seg_logits"].numpy()
-    np.testing.assert_allclose(ort_out, ref_out, atol=1e-3, rtol=1e-3)
+    assert np.max(np.abs(ort_out - ref_out)) < 1e-6
+
+
+@pytest.mark.parametrize("size", [(2, 6), (3, 4), (7, 2)])
+def test_export_pool_matches_legacy_weight_matrices(monkeypatch, size):
+    from earthvec.models.polygon.holitracer.context_seg import _adaptive_avg_pool2d
+
+    image = torch.randn(2, 3, 5, 7)
+
+    def matrix(length, bins):
+        rows = torch.zeros(bins, length)
+        for i in range(bins):
+            start = i * length // bins
+            end = ((i + 1) * length + bins - 1) // bins
+            rows[i, start:end] = 1 / (end - start)
+        return rows
+
+    reference = matrix(5, size[0]) @ (image @ matrix(7, size[1]).T)
+    monkeypatch.setattr(torch.onnx, "is_in_onnx_export", lambda: True)
+    actual = _adaptive_avg_pool2d(image, torch.nn.AdaptiveAvgPool2d(size))
+    torch.testing.assert_close(actual, reference, atol=0, rtol=0)
 
 
 # --------------------------------------------------------------------------- #
