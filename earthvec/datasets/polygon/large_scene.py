@@ -11,6 +11,7 @@ from earthvec.core.structures import GeoMeta, VectorCollection
 from earthvec.geo.vector_io import load_coco, load_vectors
 
 from ..base import TiledRasterVectorDataset, list_images, match_label
+from ..spacenet import chip_directories, chip_label
 
 _MASK_EXTS = (".tif", ".tiff", ".png", ".TIF")
 _VEC_EXTS = (".geojson", ".json", ".shp", ".gpkg")
@@ -191,13 +192,36 @@ class InriaDataset(LargeSceneDataset):
 class SpaceNetBuildingDataset(LargeSceneDataset):
     """SpaceNet building footprints (GeoTIFF + GeoJSON with the same stem).
 
-    Layout: ``root/<split>/images/*.tif`` and ``root/<split>/geojson/*.geojson``. Labels are
+    AWS ``AOI_*/PS-RGB`` and ``geojson_buildings`` pairs can be filtered by ``aois``.
+    Flat layout: ``root/<split>/images/*.tif`` and ``root/<split>/geojson/*.geojson``. Labels are
     reprojected into each image's pixel grid using its CRS and geotransform.
     """
 
-    def __init__(self, root: str, split: str = "train", **kwargs: Any) -> None:
+    def __init__(
+        self, root: str, split: str = "train", aois: Optional[Sequence[str]] = None,
+        category_field: Optional[str] = None, vector_file: Optional[str] = None, **kwargs: Any,
+    ) -> None:
+        base = os.path.join(root, split) if split and os.path.isdir(os.path.join(root, split)) else root
+        self.label_paths = {}
+        for images, labels in chip_directories(
+            base, aois, ("images", "PS-RGB", "RGB-PanSharpen"), ("geojson", "geojson_buildings")
+        ):
+            for image in images:
+                self.label_paths[image] = chip_label(
+                    image, labels, ("geojson_buildings_", "buildings_"), _VEC_EXTS
+                ) if labels else None
+
+        def label_fn(path, meta):
+            label = self.label_paths[path]
+            if not label:
+                return VectorCollection([], meta)
+            return load_vectors(label, meta=meta, to_pixel=meta.transform is not None, category_field=category_field)
+
+        loader = make_label_fn("vector", vector_file=vector_file, category_field=category_field) if vector_file else label_fn
         kwargs.setdefault("tile_size", 512)
-        super().__init__(root, split, image_dir="images", label_type="vector", label_dir="geojson", **kwargs)
+        if split and split != "train" and kwargs.get("samples_per_epoch") is None:
+            kwargs.setdefault("mode", "grid")
+        TiledRasterVectorDataset.__init__(self, list(self.label_paths), loader, **kwargs)
 
 
 __all__ = [

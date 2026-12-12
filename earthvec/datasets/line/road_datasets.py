@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from typing import Any, List, Optional, Sequence, Tuple
 
 from earthvec.core.registry import DATASETS
 from earthvec.datasets.base import list_images, match_label
 
+from ..spacenet import chip_directories, chip_label
 from .base import LineVectorDataset
 
 _IMG_EXTS = (".tif", ".tiff", ".png", ".jpg", ".jpeg")
@@ -63,6 +65,7 @@ class SpaceNet3RoadsDataset(LineVectorDataset):
             geojson_roads/               # or geojson/ | geojson_roads_speed/ | labels/
               spacenetroads_AOI_2_Vegas_img1.geojson (or <stem>.geojson)
 
+    AWS splits may contain AOI_* folders. Filter with aois=["AOI_2_Vegas", "Paris"].
     Supports both official SpaceNet 3 filename prefixes (``RGB-PanSharpen_<id>.tif`` paired
     with ``spacenetroads_<id>.geojson`` / ``geojson_roads_<id>.geojson``) and matching stems.
     """
@@ -74,47 +77,39 @@ class SpaceNet3RoadsDataset(LineVectorDataset):
         image_dir: Optional[str] = None,
         label_dir: Optional[str] = None,
         tile_size: Optional[int] = 512,
+        aois: Optional[Sequence[str]] = None,
         **kwargs: Any,
     ) -> None:
-        base = _split_base(root, split)
-        img_root = (
-            (image_dir if os.path.isabs(image_dir) else os.path.join(base, image_dir))
-            if image_dir is not None
-            else _first_existing_dir(base, ("RGB-PanSharpen", "PS-RGB", "images", "img"))
-        )
-        if img_root is None or not os.path.isdir(img_root):
-            raise FileNotFoundError(
-                f"SpaceNet3 image directory not found under {base!r} (expected RGB-PanSharpen/ or images/)"
-            )
-        lab_root = (
-            (label_dir if os.path.isabs(label_dir) else os.path.join(base, label_dir))
-            if label_dir is not None
-            else _first_existing_dir(base, ("geojson_roads", "geojson_roads_speed", "geojson", "labels"))
-        )
-        images = list_images(img_root, _IMG_EXTS)
-        pairs: List[Tuple[str, Optional[str]]] = []
-        for img in images:
-            lab = self._match_spacenet_label(img, lab_root) if lab_root and os.path.isdir(lab_root) else None
-            pairs.append((img, lab))
+        base = self._split_root(root, split)
+        pairs = []
+        for images, labels in chip_directories(
+            base, aois, [image_dir] if image_dir else self.image_dirs,
+            [label_dir] if label_dir else self.label_dirs,
+        ):
+            missing = 0
+            for img in images:
+                lab = self._match_spacenet_label(img, labels) if labels else None
+                if not lab and split == "train" and labels and os.path.basename(os.path.dirname(labels)).startswith("AOI_"):
+                    missing += 1
+                    continue
+                pairs.append((img, self._label(lab, kwargs.get("category_field"))))
+            if missing:
+                warnings.warn(f"{labels}: skipping {missing} training chips without road labels")
         _default_crop_mode(split, kwargs)
         kwargs.setdefault("label_type", "vector")
         super().__init__(items=pairs, tile_size=tile_size, **kwargs)
 
+    _split_root = staticmethod(_split_base)
+    image_dirs = ("RGB-PanSharpen", "PS-RGB", "images", "img")
+    label_dirs = ("geojson_roads", "geojson_roads_speed", "geojson", "labels")
+
+    @staticmethod
+    def _label(path, category_field):
+        return path
+
     @staticmethod
     def _match_spacenet_label(image_path: str, label_dir: str) -> Optional[str]:
-        direct = match_label(image_path, label_dir, _VEC_EXTS)
-        if direct is not None:
-            return direct
-        stem = os.path.splitext(os.path.basename(image_path))[0]
-        for img_pre in ("RGB-PanSharpen_", "PS-RGB_", "MUL-PanSharpen_"):
-            if stem.startswith(img_pre):
-                suffix = stem[len(img_pre) :]
-                for lab_pre in ("spacenetroads_", "geojson_roads_", "geojson_roads_speed_", ""):
-                    for ext in _VEC_EXTS:
-                        cand = os.path.join(label_dir, lab_pre + suffix + ext)
-                        if os.path.exists(cand):
-                            return cand
-        return None
+        return chip_label(image_path, label_dir, ("spacenetroads_", "geojson_roads_", "geojson_roads_speed_"), _VEC_EXTS)
 
 
 @DATASETS.register("deepglobe_roads")

@@ -191,26 +191,13 @@ class GlobalScaleDataset(LineVectorDataset):
 class SpaceNet5RoadsDataset(SpaceNet3RoadsDataset):
     """SpaceNet 5 roads retaining speed, lanes, bridge and other feature properties."""
 
-    def __init__(
-        self,
-        root: str,
-        split: Optional[str] = "train",
-        image_dir: Optional[str] = None,
-        label_dir: Optional[str] = None,
-        tile_size: Optional[int] = 512,
-        **kwargs: Any,
-    ) -> None:
-        base = _base(root, split)
-        labels = _directory(base, label_dir, ("geojson_roads_speed", "geojson_roads", "geojson", "labels"))
-        images = _directory(base, image_dir, ("PS-RGB", "RGB-PanSharpen", "images", "img"))
-        if images is None or not os.path.isdir(images):
-            raise FileNotFoundError(f"SpaceNet5 image directory not found under {base!r}")
-        pairs = []
-        for path in list_images(images, _IMAGE_EXTS):
-            label = self._match_spacenet_label(path, labels) if labels else None
-            pairs.append((path, _VectorLoader(label, kwargs.get("category_field")) if label else None))
-        _default_crop_mode(split, kwargs)
-        LineVectorDataset.__init__(self, items=pairs, tile_size=tile_size, **kwargs)
+    _split_root = staticmethod(_base)
+    image_dirs = ("PS-RGB", "RGB-PanSharpen", "images", "img")
+    label_dirs = ("geojson_roads_speed", "geojson_roads", "geojson", "labels")
+
+    @staticmethod
+    def _label(path, category_field):
+        return _VectorLoader(path, category_field) if path else None
 
 
 class _RiverMaskLoader:
