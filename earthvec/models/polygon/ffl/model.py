@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
+from itertools import islice
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 import torch
 import torch.nn.functional as F
-from torch import Tensor
+from torch import Tensor, nn
 
 from earthvec.core.registry import MODELS
 from earthvec.core.structures import PolygonFeature, VectorCollection
 from earthvec.models.backbones import build_backbone
 from earthvec.models.base import BasePolygonVectorizer, batch_metas
 from earthvec.models.necks import UNetDecoder
+from earthvec.models.polygon._checkpoint import read_weights
 
 from .encoder import FFLEncoder
 from .heads import FFLHeads
 from .losses import FFLLoss
+from .official import PlainDecoder, ResNetDecoder, convert_weights
 from .polygonize import FFLPolygonizer
 
 
@@ -35,6 +38,7 @@ class FFLVectorizer(BasePolygonVectorizer):
         decoder_channels: decoder widths (default: mirrored encoder for stride-1 backbones,
             ``(256, 128, 64, 32)`` otherwise).
         features: channels of the full-resolution feature map fed to the heads.
+        official_decoder: use the Lydorn UNet or UResNet decoder for released checkpoints.
         polygonize_method: ``"simple"``, ``"acm"`` or ``"asm"``.
         polygonize_params: extra parameters of :class:`.polygonize.FFLPolygonizer`
             (``tolerance``, ``data_level``, ``steps``, ``snap_corner_max_shift`` ...).
@@ -70,6 +74,7 @@ class FFLVectorizer(BasePolygonVectorizer):
         norm_batches: int = 100,
         encoder_params: Optional[Dict[str, Any]] = None,
         category_id: int = 1,
+        official_decoder: bool = False,
     ) -> None:
         super().__init__()
         self.in_channels = in_channels
@@ -84,9 +89,19 @@ class FFLVectorizer(BasePolygonVectorizer):
         strides = list(self.backbone.strides)
         if decoder_channels is None:
             decoder_channels = list(reversed(out_ch[:-1])) if strides[0] == 1 else [256, 128, 64, 32]
-        if features is None:
-            features = out_ch[0] if strides[0] == 1 else 64
-        self.decoder = UNetDecoder(out_ch, strides, decoder_channels, features)
+        if official_decoder and strides[0] == 1:
+            features = out_ch[0]
+            self.decoder = PlainDecoder(out_ch)
+        elif official_decoder:
+            if out_ch != [256, 512, 1024, 2048]:
+                raise ValueError("Official UResNet expects a bottleneck ResNet")
+            self.backbone.stem[3] = nn.MaxPool2d(2)
+            features = features or 32
+            self.decoder = ResNetDecoder(features)
+        else:
+            if features is None:
+                features = out_ch[0] if strides[0] == 1 else 64
+            self.decoder = UNetDecoder(out_ch, strides, decoder_channels, features)
 
         self.compute_vertex = bool(compute_vertex)
         self.compute_crossfield = bool(compute_crossfield)
@@ -108,13 +123,71 @@ class FFLVectorizer(BasePolygonVectorizer):
     # ------------------------------------------------------------------ #
     def forward_raw(self, image: Tensor) -> Dict[str, Tensor]:
         feats = self.decoder(self.backbone(image))
-        if feats.shape[-2:] != image.shape[-2:]:
+        # A divisible tracing example must not remove resizing for odd inference tiles.
+        if torch.onnx.is_in_onnx_export() or torch.jit.is_tracing() or feats.shape[-2:] != image.shape[-2:]:
             feats = F.interpolate(feats, size=image.shape[-2:], mode="bilinear", align_corners=False)
         seg, crossfield = self.heads(feats)
         out = {"seg": seg}
         if crossfield is not None:
             out["crossfield"] = crossfield
         return out
+
+    @classmethod
+    def from_official(cls, checkpoint_path, backbone=None, **kwargs):
+        """Load a Lydorn UNet16 or UResNet101 checkpoint, inferring the variant by default."""
+        state = convert_weights(read_weights(checkpoint_path))
+        if backbone is None:
+            backbone = "unet16" if "backbone.inc.0.weight" in state else "uresnet101"
+        if isinstance(backbone, str):
+            name = backbone.lower()
+            if name in ("unet", "unet16"):
+                backbone = {"type": "unet", "base_channels": 16}
+            elif name in ("uresnet101", "resnet101"):
+                backbone = "resnet101"
+                if "heads.seg_head.block.0.weight" in state:
+                    kwargs.setdefault("features", state["heads.seg_head.block.0.weight"].shape[0])
+            else:
+                raise ValueError(f"Unsupported FFL release {backbone}")
+        model = cls(backbone=backbone, official_decoder=True, **kwargs)
+        # The original release has no EarthVec loss buffers. Require every network tensor.
+        state.update({"criterion." + k: v for k, v in model.criterion.state_dict().items()})
+        model.load_state_dict(state, strict=True)
+        return model.eval()
+
+    @torch.no_grad()
+    def calibrate_loss_norms(self, dataloader, num_batches=None):
+        """Estimate and freeze loss scales before training, without updating BatchNorm.
+
+        Defaults to the configured norm_batches. The scales and freeze marker are
+        checkpoint buffers. Call criterion.reset_norm() to resume rolling estimates.
+        """
+        criterion = self.criterion
+        limit = criterion.norm_batches if num_batches is None else num_batches
+        device = next(self.parameters()).device
+        modes = {m: m.training for m in self.modules()}
+        sums, counts = {}, {}
+        self.eval()
+        try:
+            for batch in islice(dataloader, limit):
+                batch = {k: v.to(device) if torch.is_tensor(v) else v for k, v in batch.items()}
+                pred = self.forward_raw(batch["image"])
+                targets = self._ensure_targets(batch, pred["seg"])
+                n = len(batch["image"])
+                for term, value in criterion.raw_terms(pred, targets):
+                    if torch.isfinite(value) and value > 0:
+                        sums[term] = sums.get(term, 0.0) + float(value) * n
+                        counts[term] = counts.get(term, 0) + n
+        finally:
+            for module, mode in modes.items():
+                module.training = mode
+        if not counts:
+            raise ValueError("Calibration needs at least one batch with positive finite losses")
+        criterion.reset_norm()
+        for term in counts:
+            term.update_norm(term.norm.new_tensor(sums[term] / counts[term]), counts[term])
+        criterion.normalize = True
+        criterion.norm_updates.fill_(criterion.norm_batches)
+        return {t.name: t.norm.item() for t in criterion.terms}
 
     def set_epoch(self, epoch: Optional[float]) -> None:
         """Set the epoch used by the scheduled (list-valued) loss coefficients."""

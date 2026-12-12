@@ -85,7 +85,7 @@ class TracerLoss(nn.Module):
       ``noncorner_angle`` degrees (margins on the vertex angles of the refined sequence).
 
     As in the original, the angle term is computed without gradient (``angle_grad=False``),
-    i.e. it is a monitored quantity added to the total; set ``angle_grad=True`` to let it
+    i.e. it is a monitored quantity added to the total; set ``angle_loss_grad=True`` to let it
     back-propagate into the offsets.
     """
 
@@ -98,6 +98,7 @@ class TracerLoss(nn.Module):
         noncorner_angle: float = 135.0,
         regression: str = "smooth_l1",
         angle_grad: bool = False,
+        angle_loss_grad: bool = False,
     ) -> None:
         super().__init__()
         if regression not in ("smooth_l1", "l1"):
@@ -108,7 +109,8 @@ class TracerLoss(nn.Module):
         self.corner_thresh = corner_angle / 180.0 * math.pi
         self.noncorner_thresh = noncorner_angle / 180.0 * math.pi
         self.regression = regression
-        self.angle_grad = angle_grad
+        self.angle_grad = angle_grad  # earlier API
+        self.angle_loss_grad = angle_loss_grad
 
     def forward(
         self, refined: Tensor, gt_points: Tensor, corner_logits: Tensor, corner_gt: Tensor, valid_mask: Tensor
@@ -125,8 +127,8 @@ class TracerLoss(nn.Module):
         cls = F.binary_cross_entropy_with_logits(corner_logits, corner_gt.float(), reduction="none")[valid].mean()
         angle = zero
         if self.weight_angle > 0:
-            if self.angle_grad:
-                angles = polygon_angles(refined, valid_mask, 1)
+            if self.angle_loss_grad or self.angle_grad:
+                angles = polygon_angles(refined.float(), valid_mask, 1)
             else:
                 with torch.no_grad():
                     angles = polygon_angles(refined, valid_mask, 1)

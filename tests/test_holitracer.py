@@ -679,3 +679,29 @@ def test_holitracer_configs_load_and_build(filename, expected_dataset, expected_
     model = build_model(fast_cfg.model.to_dict())
     assert isinstance(model, HoliTracerVectorizer)
     assert list(model.multiscale_factors) == expected_factors
+
+
+def test_angle_loss_gradient_opt_in_and_collinear_stability():
+    from earthvec.models.polygon.holitracer.losses import TracerLoss
+
+    points = torch.tensor([[[0., 0.], [1., 0.], [2., 0.], [3., .5], [3., 3.]]], requires_grad=True)
+    labels = torch.tensor([[0., 1., 1., 0., 0.]])
+    valid = torch.ones_like(labels)
+    values = []
+    for options in ({}, {"angle_loss_grad": True}, {"angle_grad": True}):
+        criterion = TracerLoss(weight_regression=0, weight_classification=0, **options)
+        out = criterion(points, points.detach(), labels, labels, valid)
+        grad, = torch.autograd.grad(out["loss"], points)
+        assert torch.isfinite(grad).all()
+        assert bool(grad.abs().sum() > 0) == bool(options)
+        values.append(out["loss_angle"].item())
+    assert values[0] == values[1] == values[2]
+
+
+def test_joint_tracer_yaml_has_both_target_encoders():
+    cfg = load_config(str(Path(__file__).resolve().parents[1] / "configs/polygon/holitracer_whubuilding_tracer.yaml"))
+    assert cfg.model.train_tracer and cfg.model.tracer.loss.angle_loss_grad
+    assert cfg.model.tracer.pretrained and cfg.model.tracer.freeze_backbone
+    enc = ENCODERS.build(cfg.encoder.to_dict())
+    targets = enc.encode(VectorCollection([PolygonFeature(SQUARE)]), 64, 64)
+    assert "mask" in targets and targets["tracer_points"].shape == (16, 32, 2)

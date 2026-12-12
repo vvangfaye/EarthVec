@@ -419,3 +419,95 @@ def test_ffl_configs_load_and_build(filename):
     assert isinstance(model, FFLVectorizer)
     enc = ENCODERS.build(cfg.encoder.to_dict())
     assert isinstance(enc, FFLEncoder)
+
+
+def test_seg_edge_interior_equation_8():
+    from earthvec.models.polygon.ffl import SegEdgeInteriorLoss
+
+    seg = torch.tensor([[[[.25, .9, .2]], [[.7, .4, .5]]]], requires_grad=True)
+    norm = torch.tensor([[[[.1, .8, 1.2]]]], requires_grad=True)
+    loss = SegEdgeInteriorLoss()({"seg": seg, "seg_grad_norm": norm}, {})
+    assert loss.item() == pytest.approx((.6 * .75 + .4 * .8 + .7 * 1.2) / 3)
+    loss.backward()
+    assert seg.grad[0, 0, 0, 0] == pytest.approx(-.6 / 3)
+
+
+def test_static_norm_calibration_is_weighted_and_frozen():
+    model = FFLVectorizer(backbone="unet_small", norm_batches=5)
+    batches = [{"image": torch.randn(b, 3, 32, 32), "gt_seg": torch.rand(b, 3, 32, 32),
+                "gt_crossfield_angle": torch.rand(b, 32, 32)} for b in (1, 2)]
+    model.eval()
+    with torch.no_grad():
+        raw = [model.compute_loss(model(batch), batch) for batch in batches]
+    model.train()
+    bn = model.backbone.inc[1]
+    running = bn.running_mean.clone()
+    scales = model.calibrate_loss_norms(iter(batches))
+    assert model.training and bn.training and model.criterion.normalize
+    torch.testing.assert_close(bn.running_mean, running)
+    for k, v in scales.items():
+        assert v == pytest.approx(((raw[0][k] + 2 * raw[1][k]) / 3).item(), abs=1e-6)
+    model.compute_loss(model(batches[1]), batches[1])["loss"].backward()
+    assert scales == {t.name: t.norm.item() for t in model.criterion.terms}
+    model.criterion.reset_norm()
+    model.compute_loss(model(batches[1]), batches[1])
+    assert model.criterion.norm_updates == 1
+
+
+@pytest.mark.parametrize("variant", ["UNet16", "UResNet101"])
+def test_from_official_synthetic_strict_round_trip(tmp_path, variant):
+    if variant == "UNet16":
+        cfg = load_config(str(Path(__file__).resolve().parents[1] / "configs/polygon/ffl_inria_unet16.yaml"))
+        original = build_model(cfg.model.to_dict()).eval()
+        assert original.backbone.out_channels[0] == 16
+    else:
+        original = FFLVectorizer(backbone="resnet101", official_decoder=True).eval()
+
+    state = {}
+    for name, value in original.state_dict().items():
+        if name.startswith("criterion."):
+            continue
+        if name.startswith("heads."):
+            key = name.replace("heads.seg_head.block.", "seg_module.").replace(
+                "heads.crossfield_head.block.", "crossfield_module.")
+        else:
+            module, path = name.split(".", 1)
+            if variant == "UNet16":
+                path = path.replace("inc.", "inc.conv.conv.")
+                for i in range(4):
+                    path = path.replace(f"downs.{i}.1.", f"down{i+1}.mpconv.1.conv.")
+                    path = path.replace(f"blocks.{i}.", f"up{i+1}.conv.conv.")
+            elif module == "backbone":
+                path = "encoder." + path.replace("stem.0.", "conv1.").replace("stem.1.", "bn1.")
+            else:
+                path = path.replace(".", ".block.", 1)
+            key = "backbone.backbone." + path
+        state["module." + key] = value
+    if variant == "UResNet101":
+        state["module.backbone.backbone.conv1.0.weight"] = original.backbone.stem[0].weight.detach()
+        # No need to write the large synthetic ResNet to disk.
+        restored = FFLVectorizer.from_official({"model_state_dict": state}, backbone=variant)
+    else:
+        path = tmp_path / "ffl.pth"
+        torch.save({"state_dict": state}, path)
+        restored = FFLVectorizer.from_official(path)
+        state["module.seg_module.3.weight"] = torch.empty(3, 16, 1, 1)
+        with pytest.raises(RuntimeError, match="size mismatch"):
+            FFLVectorizer.from_official(state)
+    image = torch.randn(1, 3, 64, 64)
+    with torch.no_grad():
+        torch.testing.assert_close(original(image), restored(image))
+
+
+def test_official_resnet_odd_tile_dynamic_export(tmp_path):
+    from earthvec.deploy.export_onnx import verify_onnx
+
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    # Same bottleneck widths and skip alignment as UResNet101, fewer blocks.
+    model = FFLVectorizer(backbone="resnet50", official_decoder=True, features=4).eval()
+    path = str(tmp_path / "uresnet.onnx")
+    info = export_onnx(model, path, tile_size=64, dynamic_size=True, opset=17)
+    # Odd skip mismatches need negative padding, then final resize to the input.
+    image = torch.randn(2, 3, 73, 85)
+    assert verify_onnx(path, model, image, info["output_names"]) < 1e-4

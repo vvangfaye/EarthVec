@@ -1,0 +1,26 @@
+# Joint WHU training. Initialize both independent Swin-L backbones before
+# freezing the tracer encoder. Legacy checkpoints can override both stages.
+_base_: holitracer_whubuilding.yaml
+model:
+  train_tracer: true
+  tracer_loss_weight: 1.0
+  tracer:
+    pretrained: true
+    loss:
+      angle_loss_grad: true
+encoder:
+  _delete_: true
+  type: holitracer
+  seg: {binary: true}
+  tracer:
+    num_points: 32
+    step: 4
+    d: 25.0
+    margin: 50
+    max_windows: 16
+    simplify_tolerance: 5.0
+    iou_threshold: 0.8
+    min_area: 100.0
+# Keep both stages active for the scheduled run.
+train:
+  early_stopping_patience: 0

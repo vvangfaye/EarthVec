@@ -20,8 +20,8 @@ stages account for the difference between model registrations and method rows.
 | `hisup` | HiSup (ISPRS 2023) — Hierarchical Supervision + AFM | `hrnet48`, `hrnet32`, `hrnet18`, `resnet*` | Pure-PyTorch/NumPy AFM (no CUDA extension); ECA fusion; official weight loader |
 | `ffl` | Frame Field Learning (CVPR 2021) — Complex `(c0, c2)` Field | `resnet50`, `unet`, `swin*`, `timm` | Full alignment/smoothness/coupling losses; `simple`, `acm`, and `asm` polygonizers |
 | `seg_polygon` | Segmentation + Polygonization Baseline | Any registered backbone | Mask + Dice/CE + optional right-angle building regularization |
-| `polyworld` | PolyWorld (CVPR 2022) | Shared backbones; default `resnet34` | Vertex detection, AttentionalGNN, pure-Torch Sinkhorn, directed polygon cycles |
-| `polybuilding` | PolyBuilding (ISPRS 2023) | Shared backbones | DETR object queries, normalized polygon coordinates and corner scores, cyclic Hungarian matching |
+| `polyworld` | PolyWorld (CVPR 2022) | `r2unet`, shared backbones | Vertex detection, AttentionalGNN, Sinkhorn, Hungarian cycle decoding |
+| `polybuilding` | PolyBuilding (ISPRS 2023) | `resnet50`, shared backbones | Standard or multi-scale deformable DETR, normalized polygons and corner scores |
 
 ## Line & Road-Network Vectorization Methods
 
@@ -32,16 +32,41 @@ stages account for the difference between model registrations and method rows.
 | `sat2graph` | Sat2Graph (ECCV 2020) — dense Graph Tensor Encoding (GTE) | `v_logits`, `v_offset`, `e_logits`, `e_vec` | Vertex NMS, projected edge-tip matching, graph compaction; optional polylines |
 | `sam_road` | SAM-Road (CVPR 2024-inspired lightweight implementation) | `keypoint_logits`, `road_logits`, `image_embed` + `score_neighbors()` | Keypoint NMS, neighbor Transformer topology classification, undirected edge aggregation |
 
-## New Methods: Raw Outputs, Targets & Training
+## Raw outputs, targets and training
 
-The four additions are EarthVec implementations of the stated ideas, not claims of
-paper-level reproduction or official checkpoint compatibility. SAM-Road is a lightweight,
-CVPR 2024-inspired implementation; its mini ViTs are not official SAM encoders and do not
-load SAM weights. References above name venues without implying official code or weights.
+The configurations under `configs/polygon/` describe architectures and training
+settings. Published dataset scores require a separate evaluation. SAM-Road uses
+a lightweight image encoder with its own weights.
+
+### HiSup, FFL and HoliTracer
+
+HiSup decodes junctions with the encoder stride, including partial boundary cells.
+For FFL, `ffl_crowdai.yaml` and `ffl_inria_unet16.yaml` select the Lydorn bilinear
+UResNet101 and UNet16 decoders. Set `model.official_decoder=false` to reuse earlier
+EarthVec CrowdAI checkpoints. `FFLVectorizer.from_official(path)` infers the variant
+and strictly loads the network. EarthVec disables decoder dropout in evaluation.
+The edge/interior weight follows Eq. (8), `max(1 - interior, gradient_norm)`.
+Call `model.calibrate_loss_norms(train_loader)` before optimization to freeze the
+scales. With `normalize_losses=true`, skipping this call uses rolling estimates.
+
+`holitracer_whubuilding_tracer.yaml` trains the segmentation and tracer heads
+together. The separate tracer backbone starts from pretrained weights and stays
+frozen. The joint config enables `model.tracer.loss.angle_loss_grad`. Its default
+is false for historical runs. Both options retain the legacy sampling grid.
 
 ### PolyWorld
 
-`forward_raw` returns `vertex_logits [B,1,Hs,Ws]`, bounded `vertex_offset [B,2,Hs,Ws]`,
+`polyworld_crowdai_paper.yaml` uses R2U-Net at stride 1, 64 channels and 256
+vertex slots. Its dense outputs are `vertex_logits` and `vertex_embed`. Pass the
+release's `trained_weights` directory to `PolyWorldVectorizer.from_official(path)`
+to load `polyworld_backbone`, `polyworld_seg_head` and `polyworld_matching`.
+The loader returns an evaluation-mode model using running BatchNorm statistics.
+Decoding maximizes the sum of Sinkhorn probabilities using Hungarian assignment.
+Use `decode_mode="argmax"` to reproduce the previous per-row decoding rule.
+Optional `loss_weights.angle` and `loss_weights.smooth` penalize turn errors and
+changes in offsets along ground-truth rings. Training uses jittered target vertices.
+
+In the lightweight configuration, `forward_raw` returns `vertex_logits [B,1,Hs,Ws]`, bounded `vertex_offset [B,2,Hs,Ws]`,
 `vertex_embed [B,D,Hs,Ws]`, and auxiliary `seg_logits [B,2,H,W]`, where
 `Hs/Ws = ceil(H/W / target_stride)` and offsets are in `[-0.5,0.5]` grid-cell units.
 NMS extracts vertices; `match_vertices()` samples embeddings, runs `AttentionalGNN`,
@@ -50,7 +75,9 @@ permutation cycles are converted to polygons in Python.
 
 The `polyworld` encoder provides vertex heatmaps/offset masks, a segmentation mask,
 padded `gt_vertices [K,2]`, successor indices `gt_perm [K]`, and `gt_valid [K]`.
-Targets use exterior rings; polygons exceeding the remaining vertex budget are skipped.
+Targets use exterior rings. Larger rings have priority when two vertices occupy
+the same grid cell. Within a ring the first vertex wins. Rings with fewer than
+three retained vertices or exceeding the remaining budget are skipped.
 Training combines focal vertex detection, masked offset L1, segmentation CE,
 permutation NLL, and refined-coordinate L1, including training-time vertex jitter.
 
@@ -63,7 +90,20 @@ use a larger budget or more Sinkhorn iterations than constructor defaults.
 
 ### PolyBuilding
 
-DETR-style learned object queries predict per-instance polygons from the backbone's
+`polybuilding_crowdai_paper.yaml` and `polybuilding_inria_paper.yaml` set
+`architecture=deformable`. The 6+6 layers sample four levels at strides 8–64.
+Each of the 300 queries predicts 96 vertices plus `pred_boxes` in normalized
+`(cx, cy, width, height)` coordinates. Hungarian matching uses focal classification,
+box L1 and GIoU costs. Uniform sampling preserves annotated corners by assignment.
+Training with `aux_loss=true` adds `aux_outputs` for intermediate decoder layers.
+Inference applies circular 1D NMS when `corner_nms=true`.
+
+Start with `model.training_phase=1` and `train.epochs=100` to mark all samples
+on matched buildings as positives. Start a second run with `--weights` pointing
+to the phase-one checkpoint and the YAML defaults for 50 epochs of actual
+corner supervision. Both runs train all regression heads.
+
+With `architecture=standard`, learned queries predict per-instance polygons from the backbone's
 coarsest feature map. `forward_raw` emits `class_logits [B,Q,2]` (background/foreground),
 `poly_coords [B,Q,N,2]` normalized to `[0,1]`, `corner_logits [B,Q,N]`, and
 `image_size [B,2]` containing `(height,width)` for decoding without an input batch.

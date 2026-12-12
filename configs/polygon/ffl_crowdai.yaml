@@ -3,7 +3,8 @@
 # interior + edge segmentation, ACM polygonization.
 model:
   type: ffl
-  backbone: resnet101        # use `unet` for the plain FFL U-Net or `resnet50` for a lighter encoder
+  backbone: resnet101
+  official_decoder: true    # set false for earlier EarthVec CrowdAI checkpoints
   pretrained: false          # set true to load ImageNet weights when training
   in_channels: 3
   compute_vertex: false

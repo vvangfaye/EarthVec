@@ -319,3 +319,18 @@ def test_configs_load():
         mcfg = dict(cfg["model"])
         mcfg.update(backbone="hrnet_tiny", head_channels=16, pretrained=False)
         assert isinstance(MODELS.build(mcfg), HiSupVectorizer)
+
+
+@pytest.mark.parametrize("size", [512, 513])
+def test_decode_inverts_encoder_stride_even_with_partial_last_cell(size):
+    model = HiSupVectorizer(backbone="resnet18", head_channels=16, target_stride=4, use_remask=False)
+    grid = (size + 3) // 4
+    jloc = torch.full((1, 3, grid, grid), -20.)
+    jloc[:, 0] = 0
+    jloc[0, 1, 126, 127] = 20
+    joff = torch.zeros(1, 2, grid, grid)
+    joff[0, :, 126, 127] = torch.logit(torch.tensor([.25, .75]))
+    mask, corners = model.decode({"mask_logits": torch.zeros_like(joff), "jloc_logits": jloc,
+                                  "joff": joff}, size, size)[0]
+    assert mask.shape == (size, size)
+    np.testing.assert_allclose(corners, [[509., 507.]], atol=1e-6)

@@ -84,9 +84,10 @@ class SegPolygonVectorizer(BasePolygonVectorizer):
     def compute_loss(self, outputs: Dict[str, Tensor], batch: Dict[str, Any]) -> Dict[str, Tensor]:
         logits = outputs["seg_logits"]
         target = batch["mask"].long()
+        valid = target != -1
         if self.num_classes == 2:
-            target = (target > 0).long()
-        ce = F.cross_entropy(logits, target, ignore_index=-1)
+            target = torch.where(valid, (target > 0).long(), -1)
+        ce = F.cross_entropy(logits, target, ignore_index=-1, reduction="sum") / valid.sum().clamp_min(1)
         dl = dice_loss(logits, target) if self.dice_weight > 0 else logits.new_zeros(())
         return {"loss_ce": ce, "loss_dice": dl, "loss": ce + self.dice_weight * dl}
 

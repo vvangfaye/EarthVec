@@ -179,7 +179,6 @@ class HiSupVectorizer(BasePolygonVectorizer):
         jloc = outputs["jloc_logits"].float().softmax(1)
         joff = outputs["joff"].float().sigmoid() - 0.5
         h, w = prob.shape[-2:]
-        sx, sy = width / w, height / h
         res = []
         for b in range(prob.shape[0]):
             p = prob[b].cpu().numpy()
@@ -187,8 +186,8 @@ class HiSupVectorizer(BasePolygonVectorizer):
                 p = cv2.resize(p, (width, height), interpolation=cv2.INTER_LINEAR)
             juncs = get_pred_junctions(jloc[b, 1:2], jloc[b, 2:3], joff[b], self.junction_threshold, self.max_junctions)
             juncs = juncs.astype(np.float64)
-            juncs[:, 0] *= sx
-            juncs[:, 1] *= sy
+            # The last grid cell may cover only part of the input. Invert x / stride.
+            juncs *= self.target_stride
             res.append((p, juncs))
         return res
 

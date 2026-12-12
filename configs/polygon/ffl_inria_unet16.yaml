@@ -1,0 +1,4 @@
+_base_: ffl_inria.yaml
+model:
+  backbone: {type: unet, base_channels: 16}
+  official_decoder: true

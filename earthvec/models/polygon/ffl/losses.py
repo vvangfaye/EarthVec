@@ -232,9 +232,8 @@ class SegEdgeInteriorLoss(FFLLossTerm):
         edge = pred["seg"][:, 1]
         grad_norm = pred["seg_grad_norm"][:, 0]
         raw = torch.abs(edge - grad_norm)
-        outside = (torch.cos(math.pi * interior) + 1) / 2
-        boundary = (1 - torch.cos(math.pi * grad_norm)) / 2
-        return torch.mean(raw * torch.max(outside, boundary))
+        # Paper Eq. (8). The released training code uses a cosine remapping.
+        return torch.mean(raw * torch.maximum(1 - interior, grad_norm))
 
 
 # ----------------------------------------------------------------------------- #
@@ -332,16 +331,19 @@ class FFLLoss(nn.Module):
                 pred["seg_grads_normed"] = grads / (norm[:, :, None] + 1e-6)
         return pred, gt
 
-    def forward(self, pred: Dict[str, Tensor], batch: Dict[str, Any]) -> Dict[str, Tensor]:
+    def raw_terms(self, pred, batch):
         pred, gt = self.prepare(pred, batch)
-        bs = int(gt["gt_seg"].shape[0])
-        update = self.normalize and self.training and int(self.norm_updates) < self.norm_batches
-        out: Dict[str, Tensor] = {}
-        total = 0.0
         for term in self.terms:
             if isinstance(term, (CrossfieldAlignLoss, CrossfieldAlign90Loss)) and "gt_field" not in gt:
                 continue
-            raw = term.compute(pred, gt)
+            yield term, term.compute(pred, gt)
+
+    def forward(self, pred: Dict[str, Tensor], batch: Dict[str, Any]) -> Dict[str, Tensor]:
+        bs = int(batch["gt_seg"].shape[0])
+        update = self.normalize and self.training and int(self.norm_updates) < self.norm_batches
+        out: Dict[str, Tensor] = {}
+        total = 0.0
+        for term, raw in self.raw_terms(pred, batch):
             if update:
                 term.update_norm(raw, bs)
             val = raw / term.norm[0] if self.normalize else raw

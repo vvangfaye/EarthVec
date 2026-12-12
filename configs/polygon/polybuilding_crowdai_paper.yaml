@@ -1,0 +1,38 @@
+# Phase 1: override model.training_phase=1 and train.epochs=100.
+# Phase 2: initialize from the first run with --weights and restart the schedule.
+_base_: polybuilding_crowdai.yaml
+model:
+  architecture: deformable
+  backbone: resnet50
+  hidden_dim: 256
+  num_queries: 300
+  num_vertices: 96
+  nheads: 8
+  num_encoder_layers: 6
+  num_decoder_layers: 6
+  num_sampling_points: 4
+  dim_feedforward: 1024
+  aux_loss: true
+  corner_nms: true
+  training_phase: 2
+  loss_weights: {class: 2.0, bbox: 5.0, giou: 2.0, coords: 5.0, corner: 1.0}
+data:
+  transforms:
+    - {type: resize, height: 320, width: 320}
+    - {type: random_flip}
+    - {type: random_rotate90}
+    - {type: color_jitter}
+  val_transforms:
+    - {type: resize, height: 320, width: 320}
+encoder:
+  num_vertices: 96
+  uniform_sampling: true
+train:
+  epochs: 50
+  lr: 2.0e-4
+  scheduler: step
+  step_size: 40
+  gamma: 0.1
+infer:
+  tile_size: 320
+  overlap: 64

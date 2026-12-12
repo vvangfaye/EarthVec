@@ -7,6 +7,7 @@ from typing import List, Optional, Tuple, Union
 import numpy as np
 import torch
 import torch.nn.functional as F
+from scipy.optimize import linear_sum_assignment
 from shapely.geometry import Polygon
 from torch import Tensor
 
@@ -99,10 +100,11 @@ def permutation_to_polygons(
     min_cycle_len: int = 3,
     min_area: float = 4.0,
     prob_threshold: float = 0.1,
+    decode_mode: str = "hungarian",
 ) -> List[Tuple[Polygon, float, np.ndarray]]:
     """Decode directed simple cycles from a vertex permutation matrix into Shapely polygons.
 
-    Follows greedy argmax links ``next_idx = argmax_j P[i, j]``, skips self-loops
+    Maximizes total probability under a one-to-one constraint, skips self-loops
     (``next_idx == i``) and links below ``prob_threshold``, extracts every simple directed
     cycle of length ``>= min_cycle_len``, repairs invalid geometries via
     :func:`~earthvec.postprocess.polygonize.make_valid_polygons`, and computes polygon
@@ -115,6 +117,7 @@ def permutation_to_polygons(
         min_cycle_len: Minimum number of vertices in a valid polygon cycle.
         min_area: Minimum polygon area (in pixels^2) to retain.
         prob_threshold: Minimum transition probability required for an outgoing edge.
+        decode_mode: Global "hungarian" assignment or legacy row-wise "argmax".
 
     Returns:
         List of ``(polygon, score, corner_scores)`` tuples.
@@ -140,7 +143,12 @@ def permutation_to_polygons(
             else np.asarray(vertex_scores)
         ).astype(np.float64).reshape(-1)
 
-    next_idx = np.argmax(perm, axis=1).astype(np.int64)
+    if decode_mode == "hungarian":
+        _, next_idx = linear_sum_assignment(-perm)
+    elif decode_mode == "argmax":
+        next_idx = np.argmax(perm, axis=1)
+    else:
+        raise ValueError("decode_mode must be hungarian or argmax")
     edge_probs = perm[np.arange(num_v), next_idx]
     invalid = (next_idx == np.arange(num_v)) | (edge_probs < float(prob_threshold))
     next_idx[invalid] = -1

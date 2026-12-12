@@ -222,3 +222,128 @@ def test_yaml_config_registry_and_build():
     with torch.no_grad():
         outputs = model(torch.randn(1, 3, 64, 64))
     assert outputs["poly_coords"].shape == (1, cfg.model.num_queries, cfg.model.num_vertices, 2)
+
+
+DEFORM = dict(SMALL, architecture="deformable", num_decoder_layers=2, num_sampling_points=2)
+
+
+def test_deformable_pixel_centers_and_joint_level_normalization():
+    from earthvec.models.polygon.polybuilding import MultiScaleDeformableAttention
+
+    attn = MultiScaleDeformableAttention(4, 2, 2, 1)
+    with torch.no_grad():
+        for projection in (attn.value_proj, attn.output_proj):
+            projection.weight.copy_(torch.eye(4))
+        attn.sampling_offsets.bias.zero_()
+    values = torch.arange(5.).reshape(1, 5, 1).expand(-1, -1, 4)
+    reference = torch.tensor([[[.25, .25], [.75, .75]]])
+    result = attn(torch.zeros(1, 2, 4), reference, values, [(2, 2), (1, 1)], torch.tensor([[[2, 2], [1, 1]]]))
+    # The 1x1 plane receives 0.75**2 of its value at both positions under zero padding.
+    torch.testing.assert_close(result, torch.tensor([[[1.125] * 4, [2.625] * 4]]))
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_four_scale_decoder_auxiliary_gradients_and_boxes(empty):
+    model = build_model(DEFORM)
+    batch = _batch([[] if empty else [SQUARE, L_SHAPE], []], 65, 81)
+    levels = model.input_proj(model.backbone(batch["image"]))
+    assert [x.shape[-2:] for x in levels] == [(9, 11), (5, 6), (3, 3), (2, 2)]
+    out = model(batch)
+    assert len(out["aux_outputs"]) == 1
+    assert out["pred_boxes"].shape == (2, 4, 4)
+    assert ((out["pred_boxes"] >= 0) & (out["pred_boxes"] <= 1)).all()
+    losses = model.compute_loss(out, batch)
+    assert all(torch.isfinite(v) for v in losses.values())
+    for key in ("class", "bbox", "giou", "corner", "coords"):
+        assert f"loss_{key}_aux_0" in losses
+    criterion = model.criterion
+    final = criterion({k: v for k, v in out.items() if k != "aux_outputs"}, batch)["loss"]
+    aux = criterion(out["aux_outputs"][0], batch)["loss"]
+    torch.testing.assert_close(losses["loss"], final + aux)
+    losses["loss"].backward()
+    assert all(p.grad is not None and p.grad.isfinite().all() for p in model.parameters())
+    if empty:
+        assert losses["loss_bbox"] == losses["loss_giou"] == 0
+    else:
+        assert losses["loss_giou"] > 0 and losses["loss_bbox"] > 0
+        for layer in [*model.transformer.encoder, *model.transformer.decoder]:
+            assert layer.attn.sampling_offsets.weight.grad.abs().sum() > 0
+            assert layer.attn.attention_weights.weight.grad.abs().sum() > 0
+        assert model.bbox_head[-1].weight.grad.abs().sum() > 0
+        for layer in [*model.input_proj.projections, model.input_proj.extra]:
+            assert layer[0].weight.grad.abs().sum() > 0
+
+
+def test_generalized_iou_and_box_only_assignment():
+    from earthvec.models.polygon.polybuilding.matcher import generalized_box_iou, polygon_boxes
+
+    points = torch.tensor([[[0., 0.], [.25, .25], [float("nan"), 0]],
+                           [[.75, 0.], [1., .25], [0., 0.]]])
+    mask = torch.tensor([[True, True, False]] * 2)
+    boxes = polygon_boxes(points, mask)
+    torch.testing.assert_close(boxes[0], torch.tensor([.125, .125, .25, .25]))
+    torch.testing.assert_close(generalized_box_iou(boxes, boxes), torch.tensor([[1., -.5], [-.5, 1.]]))
+    out = {"pred_boxes": boxes.flip(0)[None], "poly_coords": torch.zeros(1, 2, 3, 2),
+           "class_logits": torch.zeros(1, 2, 2)}
+    target = {"poly_coords": points, "poly_valid": torch.ones(2).bool(), "vertex_valid": mask}
+    for bbox, giou in [(0, 1), (1, 0)]:
+        matcher = PolygonHungarianMatcher(0, 0, bbox, giou)
+        assert matcher(out, [target])[0][1].tolist() == [1, 0]
+
+
+def test_uniform_sampling_two_training_phases():
+    shape = Polygon([(11, 7), (47, 9), (52, 33), (8, 40)])
+    targets = PolyBuildingEncoder(8, uniform_sampling=True).encode(VectorCollection([PolygonFeature(shape)]), 64, 64)
+    assert targets["corner_targets"].sum() == 4
+    torch.testing.assert_close(targets["poly_coords"][0, 0] * 64, torch.tensor([11., 7.]))
+    assert Polygon(targets["poly_coords"][0].numpy()).is_valid
+    batch = {k: v[None] for k, v in targets.items()}
+    model = build_model(dict(DEFORM, aux_loss=False, training_phase=1))
+    outputs = model(torch.randn(1, 3, 64, 64))
+    assert "aux_outputs" not in outputs
+    outputs["corner_logits"] = torch.full_like(outputs["corner_logits"], 10.)
+    phase1 = model.compute_loss(outputs, batch)
+    model.criterion.training_phase = 2
+    phase2 = model.compute_loss(outputs, batch)
+    assert phase1["loss_corner"] < 0.001 and phase2["loss_corner"] > 10
+    for name in ("loss_coords", "loss_class", "loss_bbox", "loss_giou"):
+        torch.testing.assert_close(phase1[name], phase2[name])
+
+
+def test_corner_nms_wraps_ring_and_filters_straight_edge_neighbors():
+    from earthvec.models.polygon.polybuilding import corner_nms_1d
+
+    logits = torch.tensor([10., 6., 9., -6., 9., -6., 9., 7.])
+    assert np.flatnonzero(corner_nms_1d(logits.numpy())).tolist() == [0, 2, 4, 6]
+    coords = _batch([[SQUARE]])["poly_coords"]
+    out = {"corner_logits": logits[None, None], "class_logits": torch.tensor([[[-8., 8.]]]),
+           "poly_coords": coords, "image_size": torch.tensor([[64, 80]])}
+    model = build_model(DEFORM)
+    assert model.postprocess(out)[0][0].geometry.hausdorff_distance(SQUARE) < 1e-6
+    assert len(model.postprocess(out)[0][0].corner_scores) == 4
+    model.corner_nms = False
+    assert len(model.postprocess(out)[0][0].corner_scores) == 6
+
+
+def test_deformable_opset17_dynamic_onnx(tmp_path):
+    onnx = pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    model = build_model(DEFORM).eval()
+    path = str(tmp_path / "multi.onnx")
+    meta = export_onnx(model, path, tile_size=64, dynamic_size=True, opset=17)
+    graph = onnx.load(path)
+    onnx.checker.check_model(graph)
+    assert sum(n.op_type == "GridSample" for n in graph.graph.node) == 12
+    assert "pred_boxes" in meta["output_names"] and "aux_outputs" not in meta["output_names"]
+    assert meta["max_abs_error"] < 1e-4
+    assert verify_onnx(path, model, torch.randn(2, 3, 81, 97), meta["output_names"]) < 1e-4
+
+
+@pytest.mark.parametrize("dataset", ["crowdai", "inria"])
+def test_polybuilding_paper_config(dataset):
+    cfg = load_config(str(Path(__file__).resolve().parents[1] / f"configs/polygon/polybuilding_{dataset}_paper.yaml"))
+    model = build_model(cfg.model.to_dict())
+    assert model.architecture == "deformable"
+    assert model.num_queries == 300 and model.num_vertices == build_encoder(cfg.encoder.to_dict()).num_vertices == 96
+    assert len(model.transformer.encoder) == len(model.transformer.decoder) == 6
+    assert cfg.infer.tile_size == 320 and cfg.data.train.type == dataset

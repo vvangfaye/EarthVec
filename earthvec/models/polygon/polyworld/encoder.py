@@ -106,8 +106,18 @@ class PolyWorldEncoder(TargetEncoder):
             pts[:, 0] = np.clip(pts[:, 0], 0.0, float(width))
             pts[:, 1] = np.clip(pts[:, 1], 0.0, float(height))
 
-            m = len(pts)
-            if cur_idx + m > self.max_vertices:
+            # Largest accepted ring wins across polygons, first vertex in ring
+            # order wins within it. Commit cells only once the whole ring fits.
+            cells = {}
+            for x, y in pts:
+                cell = (min(int(y / s), th - 1), min(int(x / s), tw - 1))
+                if not vertex_mask[0][cell]:
+                    cells.setdefault(cell, (x, y))
+            m = len(cells)
+            if m < 3 or cur_idx + m > self.max_vertices:
+                continue
+            pts = np.asarray(list(cells.values()))
+            if Polygon(pts).area == 0:
                 continue
 
             gt_vertices[cur_idx : cur_idx + m] = pts.astype(np.float32)
@@ -116,10 +126,8 @@ class PolyWorldEncoder(TargetEncoder):
                 gt_perm[cur_idx + k] = cur_idx + ((k + 1) % m)
             cur_idx += m
 
-            for x, y in pts:
+            for (r, c), (x, y) in cells.items():
                 xg, yg = x / s, y / s
-                c = int(np.clip(math.floor(xg), 0, tw - 1))
-                r = int(np.clip(math.floor(yg), 0, th - 1))
                 vertex_mask[0, r, c] = 1.0
                 vertex_offset[0, r, c] = float(np.clip(xg - c - 0.5, -0.5, 0.5))
                 vertex_offset[1, r, c] = float(np.clip(yg - r - 0.5, -0.5, 0.5))

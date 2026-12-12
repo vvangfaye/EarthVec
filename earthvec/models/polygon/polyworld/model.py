@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -12,11 +13,14 @@ from torch import Tensor, nn
 from earthvec.core.registry import MODELS
 from earthvec.core.structures import PolygonFeature, VectorCollection
 from earthvec.models.backbones import build_backbone
+from earthvec.models.backbones.r2unet import R2UNet
 from earthvec.models.base import BasePolygonVectorizer, batch_metas
 from earthvec.models.necks import UNetDecoder, conv_bn_relu
+from earthvec.models.polygon._checkpoint import read_weights
 
 from .gnn import AttentionalGNN
 from .losses import PolyWorldLoss
+from .matching import OptimalMatching
 from .polygonize import extract_vertices_nms, permutation_to_polygons
 from .sinkhorn import log_sinkhorn
 
@@ -51,6 +55,7 @@ class PolyWorldVectorizer(BasePolygonVectorizer):
         train_vertex_jitter: Uniform pixel jitter amplitude added to GT vertices during training
             so the GNN offset head learns active refinement.
         loss_weights: Optional override for :data:`~earthvec.models.polygon.polyworld.losses.DEFAULT_LOSS_WEIGHTS`.
+        decode_mode: Globally optimal assignment ("hungarian") or legacy row-wise "argmax".
         category_id: Category id assigned to predicted :class:`PolygonFeature` instances.
     """
 
@@ -77,6 +82,7 @@ class PolyWorldVectorizer(BasePolygonVectorizer):
         train_vertex_jitter: float = 1.0,
         loss_weights: Optional[Mapping[str, float]] = None,
         category_id: int = 1,
+        decode_mode: str = "hungarian",
     ) -> None:
         super().__init__()
         self.in_channels = int(in_channels)
@@ -91,11 +97,28 @@ class PolyWorldVectorizer(BasePolygonVectorizer):
         self.perm_threshold = float(perm_threshold)
         self.train_vertex_jitter = float(train_vertex_jitter)
         self.category_id = int(category_id)
+        if decode_mode not in ("hungarian", "argmax"):
+            raise ValueError("decode_mode must be hungarian or argmax")
+        self.decode_mode = decode_mode
 
         cfg = {"type": backbone} if isinstance(backbone, str) else dict(backbone)
         cfg.setdefault("pretrained", pretrained)
         cfg.setdefault("in_channels", in_channels)
         self.backbone = build_backbone(cfg)
+
+        self.criterion = PolyWorldLoss(loss_weights=loss_weights, target_stride=self.target_stride)
+        self.paper = isinstance(self.backbone, R2UNet)
+        if self.paper:
+            if self.target_stride != 1:
+                raise ValueError("R2U-Net requires target_stride=1")
+            width = self.backbone.out_channels[0]
+            self.embed_head = nn.Identity() if width == embed_dim else nn.Conv2d(width, embed_dim, 1)
+            self.vertex_head = nn.Sequential(
+                nn.Conv2d(embed_dim, embed_dim, 1), nn.BatchNorm2d(embed_dim),
+                nn.ReLU(), nn.Conv2d(embed_dim, 1, 1),
+            )
+            self.matching = OptimalMatching(embed_dim, gnn_layers, gnn_heads)
+            return
 
         self.decoder = UNetDecoder(
             self.backbone.out_channels,
@@ -128,19 +151,59 @@ class PolyWorldVectorizer(BasePolygonVectorizer):
             num_heads=gnn_heads,
             dropout=gnn_dropout,
         )
-        self.criterion = PolyWorldLoss(loss_weights=loss_weights)
+
+    @classmethod
+    def from_official(cls, checkpoint_path, **kwargs):
+        """Load the release directory, or a bundle of its three state dictionaries.
+
+        The release calls the *vertex detector* polyworld_seg_head. It has
+        no extra dense segmentation or cell-offset parameters.
+        """
+        parts = {"polyworld_backbone": "backbone", "polyworld_seg_head": "vertex_head",
+                 "polyworld_matching": "matching"}
+        if not isinstance(checkpoint_path, Mapping):
+            checkpoint_path = Path(checkpoint_path)
+            if checkpoint_path.name in parts and checkpoint_path.is_file():
+                checkpoint_path = checkpoint_path.parent
+        if isinstance(checkpoint_path, Path) and checkpoint_path.is_dir():
+            directory = checkpoint_path
+            if (directory / "trained_weights").is_dir():
+                directory /= "trained_weights"
+            bundle = {name: read_weights(directory / name) for name in parts}
+        else:
+            bundle = read_weights(checkpoint_path)
+        state = {}
+        aliases = {**parts, "model": "backbone", "seg_head": "vertex_head", "head_ver": "vertex_head"}
+        for key, item in bundle.items():
+            prefix, _, tail = key.partition(".")
+            root = aliases.get(prefix, prefix)
+            tensors = read_weights(item) if isinstance(item, Mapping) else {tail: item}
+            for path, weight in tensors.items():
+                if root == "vertex_head":
+                    path = path.removeprefix("conv.")
+                state[f"{root}.{path}"] = weight
+        config = dict(backbone="r2unet", target_stride=1, embed_dim=64, max_vertices=256,
+                      sinkhorn_iters=100, perm_threshold=0.0, vertex_threshold=0.0)
+        config.update(kwargs)
+        model = cls(**config)
+        model.load_state_dict(state, strict=True)
+        return model.eval()
 
     # ------------------------------------------------------------------ #
     def forward_raw(self, image: Tensor) -> Dict[str, Tensor]:
         """Pure dense forward pass (100% ONNX exportable).
 
         Returns:
-            Dict with keys ``vertex_logits`` (``[B, 1, H_s, W_s]``), ``vertex_offset``
+            R2U-Net returns only logits and descriptors. The lightweight model
+            returns a dict with keys ``vertex_logits`` (``[B, 1, H_s, W_s]``), ``vertex_offset``
             (``[B, 2, H_s, W_s]`` in ``[-0.5, 0.5]``), ``seg_logits`` (``[B, 2, H, W]``),
             and ``vertex_embed`` (``[B, D, H_s, W_s]``).
         """
         img_h, img_w = image.shape[-2], image.shape[-1]
         feats = self.backbone(image)
+        if self.paper:
+            embed = self.embed_head(feats[0])
+            return {"vertex_logits": self.vertex_head(embed), "vertex_embed": embed}
         feat = self.decoder(feats)
 
         s = self.target_stride
@@ -189,6 +252,11 @@ class PolyWorldVectorizer(BasePolygonVectorizer):
                 "perm": coords.new_zeros((bsz, 0, 0)),
             }
 
+        if self.paper:
+            refined, scores = self.matching(vertex_embed, coords, valid_mask)
+            log_perm = log_sinkhorn(scores, n_iters=self.sinkhorn_iters, mask=valid_mask)
+            return {"refined_coords": refined, "log_perm": log_perm, "perm": log_perm.exp()}
+
         if image_size is None:
             img_h = int(vertex_embed.shape[-2]) * self.target_stride
             img_w = int(vertex_embed.shape[-1]) * self.target_stride
@@ -228,7 +296,7 @@ class PolyWorldVectorizer(BasePolygonVectorizer):
         vertex_embed = outputs["vertex_embed"]
         device = vertex_embed.device
         dtype = vertex_embed.dtype
-        img_h, img_w = int(outputs["seg_logits"].shape[-2]), int(outputs["seg_logits"].shape[-1])
+        img_h, img_w = outputs.get("seg_logits", vertex_embed).shape[-2:]
 
         gt_vertices = batch["gt_vertices"].to(device=device, dtype=dtype)
         gt_valid = batch["gt_valid"].to(device=device, dtype=dtype)
@@ -258,14 +326,18 @@ class PolyWorldVectorizer(BasePolygonVectorizer):
     ) -> List[VectorCollection]:
         """Extract candidate vertices via NMS, match via GNN+Sinkhorn, and decode cycles."""
         v_probs = outputs["vertex_logits"].float().sigmoid()
-        v_offsets = outputs["vertex_offset"].float()
+        # Released graph indexes descriptors at integer column/row coordinates.
+        if self.paper:
+            v_offsets = v_probs.new_full((len(v_probs), 2, *v_probs.shape[-2:]), -0.5)
+        else:
+            v_offsets = outputs["vertex_offset"].float()
         v_embed = outputs["vertex_embed"].float()
 
         bsz, _, hs, ws = v_probs.shape
         if batch is not None and "image" in batch:
             img_h, img_w = int(batch["image"].shape[-2]), int(batch["image"].shape[-1])
         elif "seg_logits" in outputs:
-            img_h, img_w = int(outputs["seg_logits"].shape[-2]), int(outputs["seg_logits"].shape[-1])
+            img_h, img_w = outputs["seg_logits"].shape[-2:]
         else:
             img_h, img_w = hs * self.target_stride, ws * self.target_stride
 
@@ -308,6 +380,7 @@ class PolyWorldVectorizer(BasePolygonVectorizer):
                 min_cycle_len=self.min_cycle_len,
                 min_area=self.min_area,
                 prob_threshold=self.perm_threshold,
+                decode_mode=self.decode_mode,
             )
             feats = [
                 PolygonFeature(poly, category_id=self.category_id, score=score, corner_scores=c_scores)

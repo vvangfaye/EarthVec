@@ -1,0 +1,32 @@
+_base_: polyworld_crowdai.yaml
+model:
+  _delete_: true
+  type: polyworld
+  backbone: r2unet
+  pretrained: false
+  target_stride: 1
+  embed_dim: 64
+  gnn_layers: 4
+  gnn_heads: 4
+  max_vertices: 256
+  sinkhorn_iters: 100
+  decode_mode: hungarian
+  vertex_threshold: 0.0
+  perm_threshold: 0.0
+  train_vertex_jitter: 1.0
+  loss_weights: {vertex: 1.0, perm: 1.0, refine: 0.25, angle: 1.0, smooth: 0.0}
+data:
+  transforms:
+    - {type: resize, height: 320, width: 320}
+    - {type: random_flip}
+    - {type: random_rotate90}
+    - {type: color_jitter}
+  val_transforms:
+    - {type: resize, height: 320, width: 320}
+encoder:
+  target_stride: 1
+  max_vertices: 256
+  heatmap_sigma: 0.0
+infer:
+  tile_size: 320
+  overlap: 64

@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import shapely
 import torch
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import cdist
 from shapely.geometry import Polygon, box
 from shapely.geometry.polygon import orient
 
@@ -34,6 +36,27 @@ def _sample_ring(points: np.ndarray, num_vertices: int) -> tuple[np.ndarray, np.
     return np.concatenate(samples), np.concatenate(corners)
 
 
+def _uniform_ring(points, n):
+    """Uniform perimeter samples with uniquely assigned original corners (paper III-B)."""
+    top = np.lexsort((points[:, 0], points[:, 1]))[0]
+    points = np.roll(points, -top, axis=0)
+    if len(points) > n:
+        return _sample_ring(points, n)
+    ring = np.vstack([points, points[0]])
+    length = np.linalg.norm(np.diff(ring, axis=0), axis=1)
+    arc = np.r_[0, length.cumsum()]
+    slots = np.arange(n) * (arc[-1] / n)
+    samples = np.stack([np.interp(slots, arc, axis) for axis in ring.T], axis=1)
+    rows, cols = linear_sum_assignment(cdist(points, samples))
+    samples[cols] = points[rows]
+    labels = np.zeros(n, dtype=np.float32)
+    labels[cols] = 1
+    # Nearby corners may be assigned out of sequence. Restore boundary order.
+    slots[cols] = arc[rows]
+    order = np.argsort(slots, kind="stable")
+    return samples[order], labels[order]
+
+
 def _polygon_parts(geometry):
     if isinstance(geometry, Polygon):
         if not geometry.is_empty and geometry.area > 0:
@@ -45,7 +68,8 @@ def _polygon_parts(geometry):
 
 @ENCODERS.register("polybuilding")
 class PolyBuildingEncoder(TargetEncoder):
-    def __init__(self, num_vertices: int = 64) -> None:
+    def __init__(self, num_vertices: int = 64, uniform_sampling: bool = False) -> None:
+        self.uniform_sampling = uniform_sampling
         if num_vertices < 3:
             raise ValueError("num_vertices must be at least three")
         self.num_vertices = int(num_vertices)
@@ -67,7 +91,8 @@ class PolyBuildingEncoder(TargetEncoder):
                 points = points[keep]
                 if len(points) < 3:
                     continue
-                sampled, labels = _sample_ring(points, self.num_vertices)
+                sampler = _uniform_ring if self.uniform_sampling else _sample_ring
+                sampled, labels = sampler(points, self.num_vertices)
                 coords.append(np.clip(sampled / np.array([width, height]), 0, 1).astype(np.float32))
                 corners.append(labels)
         m, n = len(coords), self.num_vertices

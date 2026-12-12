@@ -96,7 +96,14 @@ def polygon_angles(points: Tensor, valid_mask: Tensor, n: int = 1) -> Tensor:
         for vr in rights:
             nr = vr.norm(dim=-1).clamp(min=1e-8)
             cos = ((vl * vr).sum(-1) / (nl * nr + 1e-8)).clamp(-1.0, 1.0)
-            ang = torch.acos(cos)
+            # acos has an infinite derivative at ±1, common on straight edges.
+            # Keep the legacy value exactly and give those endpoints zero gradient.
+            if cos.requires_grad:
+                endpoint = cos.abs() == 1
+                interior = torch.acos(cos.masked_fill(endpoint, 0))
+                ang = torch.where(endpoint, torch.acos(cos.detach()), interior)
+            else:
+                ang = torch.acos(cos)
             best = ang if best is None else torch.minimum(best, ang)
     assert best is not None
     ok_full = fullc & (k >= n) & (k < num - n) & (num >= 2 * n + 1)

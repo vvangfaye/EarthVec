@@ -13,21 +13,52 @@ from earthvec.models.backbones import build_backbone
 from earthvec.models.base import BasePolygonVectorizer, batch_metas
 from earthvec.postprocess.polygonize import make_valid_polygons
 
+from .deformable import DeformableTransformer, FeaturePyramid
 from .losses import PolyBuildingLoss
 from .transformer import PolygonQueryTransformer
+
+
+def corner_nms_1d(scores: np.ndarray) -> np.ndarray:
+    """Local peaks on a closed ring, breaking adjacent ties in traversal order."""
+    return (scores > np.roll(scores, 1)) & (scores >= np.roll(scores, -1))
+
+
+def _prediction_head(dim, output):
+    return nn.Sequential(nn.Linear(dim, dim), nn.ReLU(), nn.Linear(dim, dim), nn.ReLU(), nn.Linear(dim, output))
 
 
 @MODELS.register("polybuilding")
 class PolyBuildingVectorizer(BasePolygonVectorizer):
     default_encoder = "polybuilding"
 
-    def __init__(self, backbone: str | dict = "resnet34", pretrained: bool = False, in_channels: int = 3,
-                 hidden_dim: int = 128, num_queries: int = 100, num_vertices: int = 64,
-                 nheads: int = 8, num_encoder_layers: int = 2, num_decoder_layers: int = 3,
-                 dim_feedforward: int = 512, dropout: float = 0.1, score_threshold: float = 0.5,
+    def __init__(self, backbone: str | dict | None = None, pretrained: bool = False, in_channels: int = 3,
+                 hidden_dim: int | None = None, num_queries: int | None = None, num_vertices: int | None = None,
+                 nheads: int = 8, num_encoder_layers: int | None = None, num_decoder_layers: int | None = None,
+                 dim_feedforward: int | None = None, dropout: float = 0.1, score_threshold: float = 0.5,
                  corner_threshold: float = 0.5, min_area: float = 4.0, category_id: int = 1,
-                 background_weight: float = 0.1, loss_weights: dict[str, float] | None = None) -> None:
+                 background_weight: float = 0.1, loss_weights: dict[str, float] | None = None,
+                 architecture: str = "standard", num_sampling_points: int = 4, aux_loss: bool = True,
+                 corner_nms: bool = True, training_phase: int = 2, nhead: int | None = None) -> None:
         super().__init__()
+        if architecture not in ("standard", "deformable"):
+            raise ValueError("architecture must be standard or deformable")
+        self.architecture = architecture
+        if nhead is not None:
+            nheads = nhead
+        paper = architecture == "deformable"
+        self.aux_loss = paper and aux_loss
+        self.corner_nms = paper and corner_nms
+
+        def default(value, standard, deformable):
+            return value if value is not None else (deformable if paper else standard)
+
+        backbone = default(backbone, "resnet34", "resnet50")
+        hidden_dim = default(hidden_dim, 128, 256)
+        num_queries = default(num_queries, 100, 300)
+        num_vertices = default(num_vertices, 64, 96)
+        num_encoder_layers = default(num_encoder_layers, 2, 6)
+        num_decoder_layers = default(num_decoder_layers, 3, 6)
+        dim_feedforward = default(dim_feedforward, 512, 1024)
         if num_vertices < 3:
             raise ValueError("num_vertices must be at least three")
         self.in_channels = int(in_channels)
@@ -37,22 +68,50 @@ class PolyBuildingVectorizer(BasePolygonVectorizer):
         cfg.setdefault("pretrained", pretrained)
         cfg.setdefault("in_channels", in_channels)
         self.backbone = build_backbone(cfg)
-        self.input_proj = nn.Conv2d(self.backbone.out_channels[-1], hidden_dim, 1)
-        self.transformer = PolygonQueryTransformer(hidden_dim, num_queries, nheads, num_encoder_layers,
-                                                   num_decoder_layers, dim_feedforward, dropout)
-        self.class_head = nn.Linear(hidden_dim, 2)
-        self.coord_head = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.ReLU(),
-                                        nn.Linear(hidden_dim, num_vertices * 2))
-        self.corner_head = nn.Linear(hidden_dim, num_vertices)
-        self.criterion = PolyBuildingLoss(background_weight=background_weight, loss_weights=loss_weights)
+        args = hidden_dim, num_queries, nheads, num_encoder_layers, num_decoder_layers, dim_feedforward, dropout
+        if paper:
+            if list(self.backbone.strides[-3:]) != [8, 16, 32]:
+                raise ValueError("Deformable PolyBuilding requires backbone strides 8, 16 and 32")
+            self.input_proj = FeaturePyramid(self.backbone.out_channels, hidden_dim)
+            self.transformer = DeformableTransformer(*args, num_sampling_points)
+            self.class_head = nn.Linear(hidden_dim, 2)
+            self.coord_head = _prediction_head(hidden_dim, num_vertices * 2)
+            self.corner_head = _prediction_head(hidden_dim, num_vertices)
+            self.bbox_head = _prediction_head(hidden_dim, 4)
+        else:
+            self.input_proj = nn.Conv2d(self.backbone.out_channels[-1], hidden_dim, 1)
+            self.transformer = PolygonQueryTransformer(*args)
+            self.class_head = nn.Linear(hidden_dim, 2)
+            self.coord_head = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.ReLU(),
+                                            nn.Linear(hidden_dim, num_vertices * 2))
+            self.corner_head = nn.Linear(hidden_dim, num_vertices)
+        self.criterion = PolyBuildingLoss(background_weight=background_weight, loss_weights=loss_weights,
+                                         deformable=paper, training_phase=training_phase)
         self.score_threshold = float(score_threshold)
         self.corner_threshold = float(corner_threshold)
         self.min_area = float(min_area)
         self.category_id = int(category_id)
 
-    def forward_raw(self, image: Tensor) -> dict[str, Tensor]:
-        features = self.input_proj(self.backbone(image)[-1])
-        queries = self.transformer(features)
+    def _predict(self, queries):
+        result = {
+            "class_logits": self.class_head(queries),
+            "poly_coords": self.coord_head(queries).reshape(queries.size(0), self.num_queries,
+                                                          self.num_vertices, 2).sigmoid(),
+            "corner_logits": self.corner_head(queries),
+        }
+        if self.architecture == "deformable":
+            result["pred_boxes"] = self.bbox_head(queries).sigmoid()
+        return result
+
+    def forward_raw(self, image: Tensor) -> dict:
+        features = self.backbone(image)
+        if self.architecture == "deformable":
+            layers = self.transformer(self.input_proj(features))
+            outputs = self._predict(layers[-1])
+            if self.aux_loss and self.training:
+                outputs["aux_outputs"] = [self._predict(q) for q in layers[:-1]]
+        else:
+            outputs = self._predict(self.transformer(self.input_proj(features[-1])))
         if torch.onnx.is_in_onnx_export() or torch.jit.is_tracing():
             # Keep dynamic H/W in the data graph. Exporting Shape -> Cast
             # makes CPU shape metadata a floating-point CUDA input.
@@ -61,13 +120,8 @@ class PolyBuildingVectorizer(BasePolygonVectorizer):
             size = torch.stack((height, width), dim=1).to(image.dtype)
         else:
             size = image.new_tensor(image.shape[-2:]).expand(image.shape[0], -1)
-        return {
-            "class_logits": self.class_head(queries),
-            "poly_coords": self.coord_head(queries).reshape(image.shape[0], self.num_queries,
-                                                          self.num_vertices, 2).sigmoid(),
-            "corner_logits": self.corner_head(queries),
-            "image_size": size,
-        }
+        outputs["image_size"] = size
+        return outputs
 
     def compute_loss(self, outputs: dict[str, Tensor], batch: dict) -> dict[str, Tensor]:
         return self.criterion(outputs, batch)
@@ -88,6 +142,8 @@ class PolyBuildingVectorizer(BasePolygonVectorizer):
             features = []
             for query in np.flatnonzero(scores[index] > self.score_threshold):
                 selected = corners[index, query] > self.corner_threshold
+                if self.corner_nms:
+                    selected &= corner_nms_1d(corners[index, query])
                 if selected.sum() < 3:
                     continue
                 points = coords[index, query, selected] * np.array([width, height])

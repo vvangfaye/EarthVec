@@ -9,7 +9,7 @@ from earthvec.core.registry import BACKBONES
 
 from .base import Backbone, load_backbone_weights
 
-for _mod in ("resnet", "timm_wrapper", "swin", "hrnet", "unet"):
+for _mod in ("resnet", "timm_wrapper", "swin", "hrnet", "unet", "r2unet"):
     try:
         importlib.import_module(f"{__name__}.{_mod}")
     except ModuleNotFoundError as _e:  # module not implemented yet / optional dependency

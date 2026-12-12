@@ -1,0 +1,6 @@
+# Apply the CrowdAI architecture and two-phase schedule to native Inria crops.
+_base_: polybuilding_crowdai_paper.yaml
+data:
+  train: {type: inria, root: data/inria, split: train}
+  val: {type: inria, root: data/inria, split: val}
+  tile_size: 320
