@@ -11,6 +11,7 @@ from shapely.geometry import Polygon, box
 
 from earthvec.core.registry import METRICS
 from earthvec.core.structures import PolygonFeature, VectorCollection
+from earthvec.metrics import polygon
 from earthvec.metrics.polygon import (
     ConfusionMatrix,
     PolygonMetrics,
@@ -249,6 +250,31 @@ def test_polis_shift_and_missing():
     assert math.isnan(polis([box(50, 50, 60, 60)], gt))  # no match
     # missing polygon does not change PoLiS of the matched ones
     assert polis([gt[0]], [gt[0], box(30, 30, 40, 40)]) == pytest.approx(0.0)
+
+
+def test_mta_local_intersections_equal_full_union():
+    # A prediction spanning two buildings needs both hits to pass 50% precision.
+    gt = [box(x, 0, x + 10, 10) for x in range(0, 240, 12)]
+    gt.append(Polygon(box(0, 30, 40, 70).exterior, [box(10, 40, 30, 60).exterior]))
+    pred = [
+        box(0, 0, 22, 10),
+        affinity.rotate(gt[5], 13),
+        box(15, 45, 25, 55),  # in a hole
+        box(90, 9, 93, 15),  # low precision
+        box(300, 0, 310, 10),  # no hits
+    ]
+    # Reference the previous image-wide precision filter before projecting contours.
+    fixed = polygon._fix_polygons(gt, buffer=0.0001)
+    union = polygon.shapely.unary_union(fixed)
+    contours = np.array([polygon.LineString(r.coords) for p in fixed for r in (p.exterior, *p.interiors)])
+    tree = polygon.STRtree(contours)
+    expected = [
+        polygon._contour_max_angle(dp, contours, tree, 2.0, 2.0)
+        for dp in polygon._fix_polygons(pred)
+        if dp.intersection(union).area / dp.area > 0.5
+    ]
+    assert len(expected) == 2 and max(expected) > 0
+    assert polygon._mta_image(polygon._to_instances(pred), polygon._to_instances(gt)) == expected
 
 
 def test_mta_rotation():

@@ -174,6 +174,31 @@ hisup = HiSupVectorizer(backbone="hrnet48").load_checkpoint("crowdai_hrnet48_e10
 
 <sub>共注册 12 个模型（含分阶段 <code>holitracer_seg</code> 与 <code>holitracer_tracer</code>）。全部模型均支持导出 <code>forward_raw</code> 至 ONNX 并搭配 Python 矢量解码，详细参数与部署说明见 <a href="docs/source/models.md">模型指南</a>。</sub>
 
+### 七篇论文的复现配置
+
+| 方法 | 数据集 / YAML | 架构 | 参数量 | 权重加载入口 |
+| :--- | :--- | :--- | ---: | :--- |
+| HiSup | [CrowdAI](configs/polygon/hisup_crowdai.yaml) · [Inria](configs/polygon/hisup_inria.yaml) | HRNet-W48 | 74.29M | `HiSupVectorizer.from_official(dataset)` |
+| FFL | [CrowdAI](configs/polygon/ffl_crowdai.yaml) / [Inria](configs/polygon/ffl_inria_unet16.yaml) | UResNet101 / UNet16 | 74.64M / 1.97M | `FFLVectorizer.from_official(path)` |
+| HoliTracer | [WHU](configs/polygon/holitracer_whubuilding.yaml) · [GLH](configs/polygon/holitracer_glhwater.yaml) · [VHR](configs/polygon/holitracer_vhrroad.yaml) | 2 × Swin-L | 506.97M | `load_legacy_holitracer_checkpoint(seg_path, tracer_path)` |
+| PolyWorld | [CrowdAI](configs/polygon/polyworld_crowdai_paper.yaml) | R2U-Net | 39.44M | `PolyWorldVectorizer.from_official(directory)` |
+| PolyBuilding | [CrowdAI](configs/polygon/polybuilding_crowdai_paper.yaml) · [Inria](configs/polygon/polybuilding_inria_paper.yaml) | 四尺度 Deformable DETR | 40.44M | `load_state_dict` (EarthVec 训练权重) |
+| Sat2Graph | [CityScale](configs/line/sat2graph_cityscale_paper.yaml) · [SpaceNet](configs/line/sat2graph_spacenet_paper.yaml) | DLA · 19ch GTE | 55.28M | `load_state_dict` (EarthVec 训练权重) |
+| SAM-Road | [CityScale](configs/line/sam_road_cityscale_paper.yaml) / [SpaceNet](configs/line/sam_road_spacenet_paper.yaml) | `sam_vit_b` (512 / 256 px) | 87.82M / 87.21M | `SAMRoadVectorizer.from_official(path)` · `load_sam_backbone(path)` (仅编码器) |
+
+[注册表](tools/reproduce/paper_registry.py)中的论文目标值仅供参考。实际评测需提供对应的带标注数据划分与权重。在仓库根目录运行[复现工具](tools/reproduce/README.md)。
+
+```bash
+export EARTHVEC_DATA_ROOT=/path/to/data EARTHVEC_WEIGHTS_ROOT=/path/to/models
+python tools/reproduce/check_readiness.py --output-md readiness.md --output-json readiness.json
+python tools/reproduce/eval_paper.py --paper holitracer --dataset whu_building --split test \
+  --seg-checkpoint "$EARTHVEC_WEIGHTS_ROOT/whubuilding/seg/best_model.pth" \
+  --tracer-checkpoint "$EARTHVEC_WEIGHTS_ROOT/whubuilding/vector/best_model.pth" \
+  --device cpu --output-json whu.json
+```
+
+大内存 Linux 主机出现内存碎片、NumPy 2.x 因透明大页产生延迟抖动时，可在启动 Python 前执行 `export NUMPY_MADVISE_HUGEPAGE=0`。
+
 ---
 
 <a id="datasets--metrics"></a>
@@ -287,6 +312,28 @@ trt = ORTPredictor(
 - **CUDA 计算图验证** · 两个 HoliTracer 变体及 PolyBuilding 经 CUDA EP 优化后的计算图均有零个 `Memcpy` 节点。HiSup、FFL 和 PolyBuilding 也已在 `HEURISTIC` 和 `use_tf32=False` 下验证 B=1 和 B=4。
 - **RTX 6000 Ada 扩展性** · 两张 48 GB 卡在每卡 B=4 时的合计吞吐约为单卡的 **1.98×**（HiSup 1.977×、FFL 1.978×）。单卡 B=1 的 ORT CUDA IOBinding 相比 16 线程 ORT CPU 实现了 14.61–39.09× 加速。
 - **CPU 拼接与流式处理** · `PolygonStitcher` 在 32 × 32 网格（1,024 个瓦片）上耗时 **1.00 秒**。STRtree `LineStitcher` 在 64 × 64 网格（4,096 个瓦片）上耗时 **1.51 秒**，比 `329f0c8` 快 **4.06×**。使用阈值检测器对 8,192 × 8,192 合成 GeoTIFF 进行窗口流式处理，结束时的 RSS 为 **503.3 MB**。
+
+### 论文配置在 RTX 6000 Ada 上的实测
+
+**2026-12-12 · NVIDIA RTX 6000 Ada · B=1 · ONNX opset 17.** 按各配置的实际输入尺寸记录前向延迟（毫秒）。这批数据采集于 SAM 相对位置索引优化之前。
+
+| 配置 | 输入（像素） | PyTorch AMP | ORT CUDA FP32 + IOBinding |
+| :--- | ---: | ---: | ---: |
+| `ffl_inria_unet16` | 512 × 512 | 1.70 | 2.08 |
+| `polyworld_crowdai_paper` | 320 × 320 | 4.34 | 12.63 |
+| `sat2graph_cityscale_paper` | 352 × 352 | 6.37 | 8.98 |
+| `ffl_crowdai` | 300 × 300 | 6.83 | 8.72 |
+| `sam_road_cityscale_paper` | 512 × 512 | 7.80 | 14.67 |
+| `polybuilding_crowdai_paper` | 320 × 320 | 14.79 | 10.23 |
+
+### HoliTracer（ICCV 2025）在 WHU-Building 上的抽样校验
+
+使用发布权重进行**两景抽样校验**，覆盖 `150000_340000.jpg`（1,330 栋）和 `150000_220000.jpg`（446 栋），共 1,776 栋建筑。仅论文行覆盖全部 40 景。
+
+| 来源 | PoLiS (px) ↓ | CIoU ↑ | AP ↑ | IoU ↑ | F1 ↑ |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| EarthVec · 2 景 | 3.56 | 81.53% | 59.91% | 92.55% | 96.12% |
+| [论文 Table 1](https://arxiv.org/abs/2507.16251) · 40 景 | 3.63 | 82.30% | 61.07% | 91.60% | 95.41% |
 
 ---
 

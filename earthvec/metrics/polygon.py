@@ -926,13 +926,18 @@ def _mta_image(
         dt_polys = _fix_polygons(dt)
         if not gt_polys or not dt_polys:
             continue
-        gt_union = shapely.unary_union(gt_polys)
+        gt_tree = STRtree(gt_polys)
         contours = np.asarray(
             [LineString(r.coords) for p in gt_polys for r in (p.exterior, *p.interiors)], dtype=object
         )
         tree = STRtree(contours)
         for dp in dt_polys:
-            if dp.area <= 0 or not (min_precision < dp.intersection(gt_union).area / dp.area):
+            # Only intersect local GT polygons, but project onto all contours below.
+            hits = gt_tree.query(dp, predicate="intersects")
+            if not hits.size or dp.area <= 0:
+                continue
+            gt_union = shapely.unary_union([gt_polys[i] for i in hits])
+            if not (min_precision < dp.intersection(gt_union).area / dp.area):
                 continue
             v = _contour_max_angle(dp, contours, tree, sampling_spacing, max_stretch)
             if v is not None:

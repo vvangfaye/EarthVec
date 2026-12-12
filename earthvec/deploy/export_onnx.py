@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import json
 import os
+from contextvars import ContextVar
 from typing import Any, Dict, Sequence
 
 import numpy as np
 import torch
 from torch import Tensor, nn
+
+# Tracing alone does not distinguish dynamic batches from dynamic spatial axes.
+DYNAMIC_SPATIAL_EXPORT = ContextVar("dynamic_spatial_export", default=False)
 
 
 class _RawWrapper(nn.Module):
@@ -73,10 +77,13 @@ def export_onnx(
         dynamic_axes=dyn or None,
         do_constant_folding=True,
     )
+    token = DYNAMIC_SPATIAL_EXPORT.set(dynamic_size)
     try:
         torch.onnx.export(wrapper, (dummy,), path, dynamo=False, **export_kwargs)
     except TypeError:  # older torch without the `dynamo` flag
         torch.onnx.export(wrapper, (dummy,), path, **export_kwargs)
+    finally:
+        DYNAMIC_SPATIAL_EXPORT.reset(token)
 
     meta: Dict[str, Any] = {
         "input_shape": list(shape),

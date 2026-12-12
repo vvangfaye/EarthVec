@@ -42,13 +42,23 @@ class _MLP(nn.Module):
         return self.lin2(F.gelu(self.lin1(x)))
 
 
-def _relative(table, length):
+def _relative_index(length, device):
+    index = torch.arange(length, device=device)
+    return index[:, None] - index[None, :] + length - 1
+
+
+def _relative(table, length, index):
     """Decomposed relative positions for equal-sized queries and keys."""
+    dynamic = False
+    if torch.jit.is_tracing():
+        from earthvec.deploy.export_onnx import DYNAMIC_SPATIAL_EXPORT
+
+        dynamic = not torch.onnx.is_in_onnx_export() or DYNAMIC_SPATIAL_EXPORT.get()
+    if not dynamic and length == index.shape[0]:
+        return table[index]
     size = 2 * length - 1
-    if torch.jit.is_tracing() or table.shape[0] != size:
-        table = F.interpolate(table.T[None], size=size, mode="linear", align_corners=False)[0].T
-    index = torch.arange(length, device=table.device)
-    return table[index[:, None] - index[None, :] + length - 1]
+    table = F.interpolate(table.T[None], size=size, mode="linear", align_corners=False)[0].T
+    return table[_relative_index(length, table.device)]
 
 
 class _Attention(nn.Module):
@@ -62,6 +72,7 @@ class _Attention(nn.Module):
         if use_rel_pos:
             self.rel_pos_h = nn.Parameter(torch.zeros(2 * side - 1, dim // heads))
             self.rel_pos_w = nn.Parameter(torch.zeros(2 * side - 1, dim // heads))
+            self.register_buffer("rel_pos_index", _relative_index(side, self.rel_pos_h.device), persistent=False)
 
     def forward(self, x):
         b, h, w, c = x.shape
@@ -70,8 +81,8 @@ class _Attention(nn.Module):
         scores = (q * self.scale) @ k.transpose(-1, -2)
         if self.use_rel_pos:
             query = q.reshape(-1, h, w, c // self.heads)
-            rh = torch.einsum("bhwc,hkc->bhwk", query, _relative(self.rel_pos_h, h))
-            rw = torch.einsum("bhwc,wkc->bhwk", query, _relative(self.rel_pos_w, w))
+            rh = torch.einsum("bhwc,hkc->bhwk", query, _relative(self.rel_pos_h, h, self.rel_pos_index))
+            rw = torch.einsum("bhwc,wkc->bhwk", query, _relative(self.rel_pos_w, w, self.rel_pos_index))
             scores = scores.reshape(-1, h, w, h, w) + rh[..., None] + rw[..., None, :]
             scores = scores.reshape(-1, h * w, h * w)
         values = (scores.softmax(-1) @ v).reshape(b, self.heads, h, w, -1)

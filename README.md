@@ -174,6 +174,31 @@ hisup = HiSupVectorizer(backbone="hrnet48").load_checkpoint("crowdai_hrnet48_e10
 
 <sub>12 registered models total (including stage-specific <code>holitracer_seg</code> and <code>holitracer_tracer</code>). All models support ONNX export of <code>forward_raw</code> with Python vector decoding; see the <a href="docs/source/models.md">Model Guide</a> for per-method details and deployment notes.</sub>
 
+### Reproducing the Seven Papers
+
+| Method | Dataset / YAML | Architecture | Parameters | Checkpoint loader |
+| :--- | :--- | :--- | ---: | :--- |
+| HiSup | [CrowdAI](configs/polygon/hisup_crowdai.yaml) · [Inria](configs/polygon/hisup_inria.yaml) | HRNet-W48 | 74.29M | `HiSupVectorizer.from_official(dataset)` |
+| FFL | [CrowdAI](configs/polygon/ffl_crowdai.yaml) / [Inria](configs/polygon/ffl_inria_unet16.yaml) | UResNet101 / UNet16 | 74.64M / 1.97M | `FFLVectorizer.from_official(path)` |
+| HoliTracer | [WHU](configs/polygon/holitracer_whubuilding.yaml) · [GLH](configs/polygon/holitracer_glhwater.yaml) · [VHR](configs/polygon/holitracer_vhrroad.yaml) | 2 × Swin-L | 506.97M | `load_legacy_holitracer_checkpoint(seg_path, tracer_path)` |
+| PolyWorld | [CrowdAI](configs/polygon/polyworld_crowdai_paper.yaml) | R2U-Net | 39.44M | `PolyWorldVectorizer.from_official(directory)` |
+| PolyBuilding | [CrowdAI](configs/polygon/polybuilding_crowdai_paper.yaml) · [Inria](configs/polygon/polybuilding_inria_paper.yaml) | 4-scale Deformable DETR | 40.44M | `load_state_dict` (EarthVec-trained) |
+| Sat2Graph | [CityScale](configs/line/sat2graph_cityscale_paper.yaml) · [SpaceNet](configs/line/sat2graph_spacenet_paper.yaml) | DLA · 19ch GTE | 55.28M | `load_state_dict` (EarthVec-trained) |
+| SAM-Road | [CityScale](configs/line/sam_road_cityscale_paper.yaml) / [SpaceNet](configs/line/sam_road_spacenet_paper.yaml) | `sam_vit_b` (512 / 256 px) | 87.82M / 87.21M | `SAMRoadVectorizer.from_official(path)` · `load_sam_backbone(path)` (encoder only) |
+
+The [registry](tools/reproduce/paper_registry.py) lists published targets for reference. To measure a model, supply the matching labeled split and weights. Run the [evaluation tools](tools/reproduce/README.md) from the repository root.
+
+```bash
+export EARTHVEC_DATA_ROOT=/path/to/data EARTHVEC_WEIGHTS_ROOT=/path/to/models
+python tools/reproduce/check_readiness.py --output-md readiness.md --output-json readiness.json
+python tools/reproduce/eval_paper.py --paper holitracer --dataset whu_building --split test \
+  --seg-checkpoint "$EARTHVEC_WEIGHTS_ROOT/whubuilding/seg/best_model.pth" \
+  --tracer-checkpoint "$EARTHVEC_WEIGHTS_ROOT/whubuilding/vector/best_model.pth" \
+  --device cpu --output-json whu.json
+```
+
+On large Linux hosts with fragmented memory, try `export NUMPY_MADVISE_HUGEPAGE=0` before starting Python if transparent huge pages cause latency spikes with NumPy 2.x.
+
 ---
 
 <a id="datasets--metrics"></a>
@@ -287,6 +312,28 @@ trt = ORTPredictor(
 - **CUDA graph checks** · Optimized CUDA EP graphs for both HoliTracer variants and PolyBuilding contained zero `Memcpy` nodes. HiSup, FFL, and PolyBuilding also ran with `HEURISTIC` and `use_tf32=False` at B=1 and B=4.
 - **RTX 6000 Ada scaling** · Two 48 GB GPUs at B=4 per GPU reached approximately **1.98×** aggregate throughput over one GPU (HiSup 1.977×, FFL 1.978×). On one GPU, B=1 ORT CUDA IOBinding was 14.61–39.09× faster than 16-thread ORT CPU across the models.
 - **CPU stitching and streaming** · `PolygonStitcher` took **1.00 s** on a 32 × 32 grid (1,024 tiles). STRtree `LineStitcher` took **1.51 s** on a 64 × 64 grid (4,096 tiles), **4.06×** faster than `329f0c8`. The windowed pipeline with a threshold-based detector on a synthetic 8,192 × 8,192 GeoTIFF finished at **503.3 MB RSS**.
+
+### Paper Configurations on RTX 6000 Ada
+
+**2026-12-12 · NVIDIA RTX 6000 Ada · B=1 · ONNX opset 17.** Forward latency in milliseconds at each configuration’s own input size. These runs predate the SAM relative position index optimization.
+
+| Configuration | Input (px) | PyTorch AMP | ORT CUDA FP32 + IOBinding |
+| :--- | ---: | ---: | ---: |
+| `ffl_inria_unet16` | 512 × 512 | 1.70 | 2.08 |
+| `polyworld_crowdai_paper` | 320 × 320 | 4.34 | 12.63 |
+| `sat2graph_cityscale_paper` | 352 × 352 | 6.37 | 8.98 |
+| `ffl_crowdai` | 300 × 300 | 6.83 | 8.72 |
+| `sam_road_cityscale_paper` | 512 × 512 | 7.80 | 14.67 |
+| `polybuilding_crowdai_paper` | 320 × 320 | 14.79 | 10.23 |
+
+### HoliTracer (ICCV 2025) on WHU-Building
+
+**Two-scene spot check** with released weights on `150000_340000.jpg` (1,330 buildings) and `150000_220000.jpg` (446), totaling 1,776 buildings. Only the paper row covers all 40 scenes.
+
+| Source | PoLiS (px) ↓ | CIoU ↑ | AP ↑ | IoU ↑ | F1 ↑ |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| EarthVec · 2 scenes | 3.56 | 81.53% | 59.91% | 92.55% | 96.12% |
+| [Paper Table 1](https://arxiv.org/abs/2507.16251) · 40 scenes | 3.63 | 82.30% | 61.07% | 91.60% | 95.41% |
 
 ---
 

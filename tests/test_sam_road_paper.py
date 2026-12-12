@@ -193,6 +193,36 @@ def test_sam_paper_config(city, side, count):
     assert sum(p.numel() for p in model.parameters()) == count
 
 
+def test_relative_index_is_nonpersistent_and_exact():
+    from earthvec.models.backbones.sam_vit import _relative
+
+    model = _model().eval()
+    _random_positions(model)
+    assert not any("rel_pos_index" in name for name in model.state_dict())
+    for block in model.image_encoder.blocks:
+        attn = block.attn
+        table = attn.rel_pos_h
+        side = (len(table) + 1) // 2
+        for length in (side, side - 1, side + 2):
+            resized = table
+            if length != side:
+                resized = F.interpolate(table.T[None], size=2 * length - 1, mode="linear", align_corners=False)[0].T
+            axis = torch.arange(length)
+            expected = resized[axis[:, None] - axis[None, :] + length - 1]
+            assert torch.equal(_relative(table, length, attn.rel_pos_index), expected)
+
+
+def test_official_map_decoder_onnx_fixed_no_range(tmp_path):
+    onnx = pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    model = _model().eval()
+    _random_positions(model)
+    path = str(tmp_path / "fixed.onnx")
+    meta = export_onnx(model, path, tile_size=64, opset=17, verify=True)
+    assert all(node.op_type != "Range" for node in onnx.load(path).graph.node)
+    verify_onnx(path, model, torch.randn(2, 3, 64, 64), meta["output_names"])
+
+
 def test_official_map_decoder_onnx_dynamic(tmp_path):
     pytest.importorskip("onnx")
     pytest.importorskip("onnxruntime")
@@ -202,3 +232,4 @@ def test_official_map_decoder_onnx_dynamic(tmp_path):
     meta = export_onnx(model, path, tile_size=64, opset=17, dynamic_size=True, verify=True)
     assert meta["output_names"] == ["keypoint_logits", "road_logits", "image_embed"]
     verify_onnx(path, model, torch.randn(2, 3, 65, 79), meta["output_names"])
+    verify_onnx(path, model, torch.randn(1, 3, 47, 89), meta["output_names"])
