@@ -1,0 +1,17 @@
+_base_: sam_road_cityscale_paper.yaml
+model:
+  image_size: 256
+  max_train_nodes: 128
+  node_threshold: 0.195
+  road_threshold: 0.341
+  edge_threshold: 0.705
+data:
+  train: {type: spacenet3_roads, root: data/spacenet3, split: train}
+  val: {type: spacenet3_roads, root: data/spacenet3, split: val}
+  tile_size: 256
+train:
+  epochs: 30
+  batch_size: 64
+infer:
+  tile_size: 256
+  overlap: 0

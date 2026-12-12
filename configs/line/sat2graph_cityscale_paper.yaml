@@ -1,0 +1,32 @@
+# Pixel units at 1 m/px. Use pre-resampled imagery for other ground resolutions.
+_base_: sat2graph_cityscale.yaml
+model:
+  _delete_: true
+  type: sat2graph
+  backbone: dla_sat2graph
+  gte_mode: official_19ch
+  target_stride: 1
+  max_degree: 6
+  max_edge_len: 25.0
+  vertex_threshold: 0.5
+  edge_threshold: 0.5
+  nms_radius: 2
+  match_radius: 15.0
+  angle_weight: 100.0
+  loss_weights: {v: 1.0, e: 10.0, evec: 1000.0}
+data:
+  tile_size: 352
+  normalize: {mode: imagenet, mean: [0.5, 0.5, 0.5], std: [1.0, 1.0, 1.0]}
+encoder:
+  _delete_: true
+  type: sat2graph
+  gte_mode: official_19ch
+  target_stride: 1
+  max_degree: 6
+  node_spacing: 20.0
+  max_edge_len: 25.0
+  conflict_radius: 5
+  planarize: false
+infer:
+  tile_size: 352
+  overlap: 64

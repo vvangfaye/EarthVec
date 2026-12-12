@@ -13,6 +13,9 @@ each covering ``2π / D`` radians):
 * ``e_vec`` ``[B, 2*D, Hs, Ws]`` – normalized 2D vector ``(ex, ey) / max_edge_len`` to that
   neighbor bounded by ``tanh``.
 
+The optional ``official_19ch`` mode packs a vertex logit and six triplets of
+(edge logit, dx, dy) into ``gte [B,19,H,W]``. Vectors are linear at stride one.
+
 Because ``forward_raw`` predicts pure dense tensors, Sat2Graph exports directly to ONNX,
 while :func:`decode_gte` converts the predicted graph tensor into a clean pixel-space
 :class:`~earthvec.core.structures.GraphFeature`.
@@ -28,7 +31,7 @@ import torch
 import torch.nn.functional as F
 from scipy import ndimage
 from scipy.spatial import cKDTree
-from torch import Tensor
+from torch import Tensor, nn
 
 from earthvec.core.registry import ENCODERS, MODELS
 from earthvec.core.structures import GraphFeature, VectorCollection
@@ -46,6 +49,17 @@ from earthvec.postprocess.line_extract import (
 )
 
 from .centerline_vec import make_head
+from .gte import encode_official, match_direction, road_graph, split_gte
+
+
+def _stride(mode, stride, directions):
+    if mode not in ("offset_21ch", "official_19ch"):
+        raise ValueError(f"Unknown gte_mode {mode}")
+    if mode == "official_19ch":
+        if stride not in (None, 1) or directions != 6:
+            raise ValueError("official_19ch requires stride 1 and six directions")
+        return 1
+    return 4 if stride is None else int(stride)
 
 
 # ============================================================================ #
@@ -67,10 +81,13 @@ def encode_gte(
     graph: Union[GraphFeature, Tuple[np.ndarray, np.ndarray]],
     height: int,
     width: int,
-    stride: int = 4,
+    stride: Optional[int] = None,
     num_directions: int = 6,
     node_spacing: float = 12.0,
     max_edge_len: float = 24.0,
+    gte_mode: str = "offset_21ch",
+    conflict_radius: int = 5,
+    max_degree: Optional[int] = None,
 ) -> Dict[str, Tensor]:
     """Encode a pixel-space road graph into a Sat2Graph Graph Tensor Encoding (GTE).
 
@@ -93,14 +110,20 @@ def encode_gte(
     Returns
     -------
     dict[str, Tensor]
+        For official_19ch, ``gte [19,H,W]`` with probabilities. Otherwise
         ``v_target [1, Hs, Ws]``, ``v_offset [2, Hs, Ws]``, ``v_mask [1, Hs, Ws]``,
         ``e_prob [D, Hs, Ws]``, ``e_vec [D, 2, Hs, Ws]``, and ``e_mask [D, Hs, Ws]``.
     """
-    s = int(stride)
-    d_bins = int(num_directions)
+    d_bins = int(num_directions if max_degree is None else max_degree)
+    s = _stride(gte_mode, stride, d_bins)
     max_len = float(max_edge_len)
     if s < 1 or d_bins < 1 or max_len <= 0 or height < 1 or width < 1:
         raise ValueError("Image size, stride, num_directions and max_edge_len must be positive")
+    nodes, edges = _extract_nodes_edges(graph)
+    if node_spacing > 0:
+        nodes, edges = densify_graph(nodes, edges, min(float(node_spacing), max_len))
+    if gte_mode == "official_19ch":
+        return {"gte": encode_official(nodes, edges, height, width, max_len, conflict_radius)}
     hs = (int(height) + s - 1) // s
     ws = (int(width) + s - 1) // s
 
@@ -111,7 +134,6 @@ def encode_gte(
     e_vec = np.zeros((d_bins, 2, hs, ws), dtype=np.float32)
     e_mask = np.zeros((d_bins, hs, ws), dtype=np.float32)
 
-    nodes, edges = _extract_nodes_edges(graph)
     if len(nodes) == 0 or len(edges) == 0:
         return {
             "v_target": torch.from_numpy(v_target),
@@ -121,9 +143,6 @@ def encode_gte(
             "e_vec": torch.from_numpy(e_vec),
             "e_mask": torch.from_numpy(e_mask),
         }
-
-    if node_spacing > 0:
-        nodes, edges = densify_graph(nodes, edges, min(float(node_spacing), max_len))
 
     num_nodes = len(nodes)
     deg = node_degrees(num_nodes, edges)
@@ -213,22 +232,28 @@ def encode_gte(
 
 def decode_gte(
     v_prob: Union[Tensor, np.ndarray],
-    v_offset: Union[Tensor, np.ndarray],
-    e_prob: Union[Tensor, np.ndarray],
-    e_vec: Union[Tensor, np.ndarray],
-    stride: int = 4,
+    v_offset: Optional[Union[Tensor, np.ndarray]] = None,
+    e_prob: Optional[Union[Tensor, np.ndarray]] = None,
+    e_vec: Optional[Union[Tensor, np.ndarray]] = None,
+    stride: Optional[int] = None,
     max_edge_len: float = 24.0,
     vertex_threshold: float = 0.35,
     edge_threshold: float = 0.35,
     nms_radius: int = 2,
     match_radius: float = 10.0,
+    image_size: Optional[Tuple[int, int]] = None,
+    gte_mode: str = "offset_21ch",
+    angle_weight: float = 100.0,
 ) -> GraphFeature:
     """Decode a Sat2Graph Graph Tensor Encoding (GTE) into a pixel-space :class:`GraphFeature`.
 
     Parameters
     ----------
     v_prob:
-        Vertex probability map ``[Hs, Ws]`` or ``[1, Hs, Ws]``.
+        Vertex probability map ``[Hs, Ws]`` or ``[1, Hs, Ws]``, or a complete
+        ``[19,H,W]`` official target with probabilities and normalized vectors.
+    image_size:
+        True (height, width) for clipping partial stride cells. Defaults to grid size times stride.
     v_offset:
         Sub-pixel offset map ``[2, Hs, Ws]`` (units of grid cells from cell centre).
     e_prob:
@@ -246,14 +271,20 @@ def decode_gte(
     match_radius:
         Maximum distance (px) between a projected edge tip and a candidate neighbor vertex.
     """
+    official = gte_mode == "official_19ch"
+    stride = _stride(gte_mode, stride, 6)
+    if official and e_prob is None and e_vec is None:
+        v_prob, e_prob, e_vec = split_gte(v_prob)
+    if e_prob is None or e_vec is None or (not official and v_offset is None):
+        raise ValueError("Missing GTE planes")
     vp = _to_numpy(v_prob)
     while vp.ndim > 2:
         vp = vp[0]
     hs, ws = vp.shape
 
-    voff = _to_numpy(v_offset)
-    if voff.ndim == 4:
-        voff = voff[0]
+    height, width = image_size if image_size is not None else (hs * stride, ws * stride)
+    if min(height, width) < 1:
+        raise ValueError("image_size must be positive")
 
     ep = _to_numpy(e_prob)
     if ep.ndim == 4:
@@ -277,10 +308,12 @@ def decode_gte(
     if len(rows) < 2:
         return GraphFeature(np.zeros((0, 2), dtype=np.float64), np.zeros((0, 2), dtype=np.int64))
 
-    s = float(stride)
-    xs = (cols.astype(np.float64) + 0.5 + voff[0, rows, cols].astype(np.float64)) * s
-    ys = (rows.astype(np.float64) + 0.5 + voff[1, rows, cols].astype(np.float64)) * s
-    nodes = np.stack([xs, ys], axis=1)
+    nodes = np.stack((cols, rows), axis=1).astype(np.float64)
+    if not official:
+        voff = _to_numpy(v_offset).reshape(2, hs, ws)
+        nodes = (nodes + 0.5 + voff[:, rows, cols].T) * stride
+    # A ceil-divided grid cannot encode the extent of its last partial cell.
+    nodes = np.clip(nodes, 0, [width - 1, height - 1])
     num_v = len(nodes)
 
     # Collect active outgoing projected tips per vertex.
@@ -305,6 +338,11 @@ def decode_gte(
         for tip, prob in active_tips[u]:
             cands = [v for v in tree.query_ball_point(tip, m_rad) if v != u]
             if not cands:
+                continue
+            if official:
+                v = match_direction(pu, tip, cands, nodes, active_tips, m_rad, angle_weight)
+                if v >= 0:
+                    edge_probs.setdefault((min(u, v), max(u, v)), []).append(prob)
                 continue
             best_v = -1
             best_key = (2, math.inf)
@@ -362,7 +400,7 @@ class Sat2GraphEncoder(TargetEncoder):
 
     def __init__(
         self,
-        target_stride: int = 4,
+        target_stride: Optional[int] = None,
         num_directions: int = 6,
         node_spacing: float = 12.0,
         max_edge_len: float = 24.0,
@@ -370,9 +408,14 @@ class Sat2GraphEncoder(TargetEncoder):
         endpoint_tol: float = 0.05,
         planarize: bool = False,
         stride: Optional[int] = None,
+        gte_mode: str = "offset_21ch",
+        max_degree: Optional[int] = None,
+        conflict_radius: int = 5,
     ) -> None:
-        self.target_stride = int(stride if stride is not None else target_stride)
-        self.num_directions = int(num_directions)
+        self.gte_mode = gte_mode
+        self.conflict_radius = conflict_radius
+        self.num_directions = int(num_directions if max_degree is None else max_degree)
+        self.target_stride = _stride(gte_mode, stride if stride is not None else target_stride, self.num_directions)
         self.node_spacing = float(node_spacing)
         self.max_edge_len = float(max_edge_len)
         self.snap_tol = float(snap_tol)
@@ -380,7 +423,10 @@ class Sat2GraphEncoder(TargetEncoder):
         self.planarize = bool(planarize)
 
     def encode(self, vectors: VectorCollection, height: int, width: int) -> Dict[str, Tensor]:
-        nodes, edges = vectors_to_graph(vectors, self.snap_tol, self.planarize, self.endpoint_tol)
+        if self.gte_mode == "official_19ch" and not self.planarize:
+            nodes, edges = road_graph(vectors, self.snap_tol, self.endpoint_tol)
+        else:
+            nodes, edges = vectors_to_graph(vectors, self.snap_tol, self.planarize, self.endpoint_tol)
         graph = GraphFeature(nodes, edges)
         return encode_gte(
             graph,
@@ -389,6 +435,8 @@ class Sat2GraphEncoder(TargetEncoder):
             stride=self.target_stride,
             num_directions=self.num_directions,
             node_spacing=self.node_spacing,
+            gte_mode=self.gte_mode,
+            conflict_radius=self.conflict_radius,
             max_edge_len=self.max_edge_len,
         )
 
@@ -431,12 +479,12 @@ class Sat2GraphVectorizer(BaseLineVectorizer):
 
     def __init__(
         self,
-        backbone: Union[str, Dict[str, Any]] = "resnet34",
+        backbone: Optional[Union[str, Dict[str, Any]]] = None,
         pretrained: bool = False,
         in_channels: int = 3,
         decoder_channels: Sequence[int] = (256, 128, 64),
         feat_channels: int = 64,
-        target_stride: int = 4,
+        target_stride: Optional[int] = None,
         num_directions: int = 6,
         max_edge_len: float = 24.0,
         vertex_threshold: float = 0.35,
@@ -449,12 +497,19 @@ class Sat2GraphVectorizer(BaseLineVectorizer):
         simplify_tolerance: float = 0.0,
         as_lines: bool = False,
         loss_weights: Optional[Dict[str, float]] = None,
+        gte_mode: str = "offset_21ch",
+        max_degree: Optional[int] = None,
+        angle_weight: float = 100.0,
         **kwargs: Any,
     ) -> None:
         super().__init__()
         self.in_channels = int(in_channels)
-        self.target_stride = int(target_stride)
-        self.num_directions = int(num_directions)
+        self.gte_mode = gte_mode
+        self.angle_weight = angle_weight
+        self.num_directions = int(num_directions if max_degree is None else max_degree)
+        self.target_stride = _stride(gte_mode, target_stride, self.num_directions)
+        if backbone is None:
+            backbone = "dla_sat2graph" if gte_mode == "official_19ch" else "resnet34"
         self.max_edge_len = float(max_edge_len)
         self.vertex_threshold = float(vertex_threshold)
         self.edge_threshold = float(edge_threshold)
@@ -470,6 +525,13 @@ class Sat2GraphVectorizer(BaseLineVectorizer):
         bb_cfg.setdefault("pretrained", pretrained)
         bb_cfg.setdefault("in_channels", in_channels)
         self.backbone = build_backbone(bb_cfg)
+        if gte_mode == "official_19ch":
+            if self.backbone.strides != [1]:
+                raise ValueError("official_19ch needs a full-resolution DLA backbone")
+            self.gte_head = nn.Conv2d(self.backbone.out_channels[0], 19, 3, padding=1)
+            self.loss_weights = {"v": 1.0, "e": 10.0, "evec": 1000.0}
+            self.loss_weights.update(loss_weights or {})
+            return
         self.decoder = UNetDecoder(
             self.backbone.out_channels,
             self.backbone.strides,
@@ -489,6 +551,8 @@ class Sat2GraphVectorizer(BaseLineVectorizer):
     # ------------------------------------------------------------------ #
     def forward_raw(self, image: Tensor) -> Dict[str, Tensor]:
         """Run backbone + U-Net decoder + GTE heads (pure tensor ops, ONNX friendly)."""
+        if self.gte_mode == "official_19ch":
+            return {"gte": self.gte_head(self.backbone(image)[0])}
         h, w = image.shape[-2], image.shape[-1]
         target_h = (h + self.target_stride - 1) // self.target_stride
         target_w = (w + self.target_stride - 1) // self.target_stride
@@ -503,6 +567,19 @@ class Sat2GraphVectorizer(BaseLineVectorizer):
 
     def compute_loss(self, outputs: Dict[str, Tensor], batch: Dict[str, Any]) -> Dict[str, Tensor]:
         """Compute Sat2Graph GTE supervision losses."""
+        if self.gte_mode == "official_19ch":
+            # A single logit is the difference of the release's foreground/background
+            # logits. Vector targets are linear, normalized by max_edge_len.
+            vertex, edges, vectors = split_gte(outputs["gte"].float())
+            v_gt, e_gt, vec_gt = split_gte(batch["gte"].to(vertex))
+            soft = v_gt.clamp_min(0.01)
+            losses = {
+                "loss_v": F.binary_cross_entropy_with_logits(vertex, v_gt),
+                "loss_e": (soft * F.binary_cross_entropy_with_logits(edges, e_gt, reduction="none")).mean(),
+                "loss_evec": (soft[:, :, None] * (vectors - vec_gt).square()).mean(),
+            }
+            losses["loss"] = sum(self.loss_weights[k[5:]] * v for k, v in losses.items())
+            return losses
         v_logits = outputs["v_logits"]
         v_target = batch["v_target"].to(v_logits).reshape(v_logits.shape)
         if self.use_focal_loss:
@@ -547,7 +624,12 @@ class Sat2GraphVectorizer(BaseLineVectorizer):
         self, outputs: Dict[str, Tensor], batch: Optional[Dict[str, Any]] = None
     ) -> List[VectorCollection]:
         """Decode GTE predictions into one pixel-space :class:`VectorCollection` per image."""
-        v_logits = outputs["v_logits"].float()
+        if self.gte_mode == "official_19ch":
+            v_logits, e_logits, e_vec = split_gte(outputs["gte"].float())
+            v_offset = None
+        else:
+            v_logits, e_logits = outputs["v_logits"].float(), outputs["e_logits"].float()
+            v_offset, e_vec = outputs["v_offset"].float(), outputs["e_vec"].float()
         bsz, _, hs, ws = v_logits.shape
         h, w = hs * self.target_stride, ws * self.target_stride
         if batch is not None and isinstance(batch.get("image"), Tensor):
@@ -555,15 +637,13 @@ class Sat2GraphVectorizer(BaseLineVectorizer):
         metas = batch_metas(batch, bsz, h, w)
 
         v_prob = torch.sigmoid(v_logits)
-        v_offset = outputs["v_offset"].float()
-        e_prob = torch.sigmoid(outputs["e_logits"].float())
-        e_vec = outputs["e_vec"].float()
+        e_prob = torch.sigmoid(e_logits)
 
         results: List[VectorCollection] = []
         for b in range(bsz):
             gf = decode_gte(
                 v_prob[b, 0],
-                v_offset[b],
+                None if v_offset is None else v_offset[b],
                 e_prob[b],
                 e_vec[b],
                 stride=self.target_stride,
@@ -572,6 +652,9 @@ class Sat2GraphVectorizer(BaseLineVectorizer):
                 edge_threshold=self.edge_threshold,
                 nms_radius=self.nms_radius,
                 match_radius=self.match_radius,
+                gte_mode=self.gte_mode,
+                angle_weight=self.angle_weight,
+                image_size=(min(h, metas[b].height), min(w, metas[b].width)),
             )
             if len(gf.edges) == 0:
                 results.append(VectorCollection([], metas[b]))
@@ -586,6 +669,7 @@ class Sat2GraphVectorizer(BaseLineVectorizer):
 
 __all__ = [
     "encode_gte",
+    "split_gte",
     "decode_gte",
     "Sat2GraphEncoder",
     "Sat2GraphVectorizer",

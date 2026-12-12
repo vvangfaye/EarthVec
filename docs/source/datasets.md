@@ -125,7 +125,7 @@ transforms: `mask`, `holitracer_seg`, `holitracer_tracer`, `holitracer`, `hisup`
 |---|---|---|
 | `polyworld` | `vertex_heatmap`, `vertex_offset`, `vertex_mask`, full-resolution `mask`; padded pixel `gt_vertices`, successor-index `gt_perm`, `gt_valid` | `target_stride=4`, `max_vertices=64`, `heatmap_sigma=1.0`; match model stride/vertex budget; exterior rings only |
 | `polybuilding` | Per-instance `poly_coords [M,N,2]` normalized by `(width,height)`, `corner_targets [M,N]`, `poly_valid`, `vertex_valid` | `num_vertices=64`; clip and resample exterior rings, preserve corner labels; match model vertex count |
-| `sat2graph` | `v_target`, `v_offset`, `v_mask`, `e_prob`, `e_vec`, `e_mask` on a stride grid | `target_stride=4`, `num_directions=6`, `node_spacing=12.0`, `max_edge_len=24.0`; match model stride, directions, and vector scale |
+| `sat2graph` | `v_target`, `v_offset`, `v_mask`, `e_prob`, `e_vec`, `e_mask` on a stride grid, or `gte [19,H,W]` in `official_19ch` mode at stride 1 | `target_stride=4`, `num_directions=6`, `node_spacing=12.0`, `max_edge_len=24.0`; match model stride, directions, and vector scale |
 | `sam_road` | GraphEncoder padded `graph_nodes`, `graph_edges`, `num_nodes`, `num_edges`, node heatmap/offset targets; `keypoint_heatmap` and full-resolution `road_mask` | `node_spacing`, `sigma`, `max_nodes`, `max_edges`, `line_width=3`; full-graph road rasterization; topology uses input-pixel coordinates |
 
 Pass a name for defaults or a config dict for explicit options:

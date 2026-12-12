@@ -1,4 +1,4 @@
-"""Lightweight PyTorch SAMRoad-style road graph prediction, not official SAM weights."""
+"""Road graph prediction with either a lightweight backbone or SAM-Road ViT-B."""
 
 from __future__ import annotations
 
@@ -12,21 +12,30 @@ from torch import Tensor, nn
 from earthvec.core.registry import ENCODERS, MODELS
 from earthvec.core.structures import VectorCollection
 from earthvec.models.backbones.base import Backbone
+from earthvec.models.backbones.sam_vit import ImageEncoderViT
 from earthvec.models.base import BaseLineVectorizer, batch_metas
 from earthvec.models.necks import UNetDecoder
-from earthvec.postprocess.line_extract import compact_graph, graph_to_collection, graph_to_polylines, vectors_to_graph
+from earthvec.postprocess.line_extract import (
+    compact_graph,
+    graph_to_collection,
+    graph_to_polylines,
+    node_degrees,
+    vectors_to_graph,
+)
 
 from .centerline_vec import build_line_backbone, heatmap_focal_loss, make_head
-from .encoders import GraphEncoder, rasterize_lines
+from .encoders import GraphEncoder, gaussian_heatmap, rasterize_lines
+from .sam_topology import BilinearSampler, TopoNet, load_encoder_weights, map_decoder, read_weights
 
 
 @ENCODERS.register("sam_road")
 class SAMRoadEncoder(GraphEncoder):
     """GraphEncoder targets plus a pixel-aligned keypoint heatmap and road mask."""
 
-    def __init__(self, line_width: int = 3, **kwargs: Any) -> None:
+    def __init__(self, line_width: int = 3, architecture: str = "mini", **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.line_width = int(line_width)
+        self.architecture = architecture
 
     def encode(self, vectors: VectorCollection, height: int, width: int) -> Dict[str, Tensor]:
         targets = super().encode(vectors, height, width)
@@ -34,6 +43,10 @@ class SAMRoadEncoder(GraphEncoder):
         nodes, edges = vectors_to_graph(vectors, self.snap_tol, self.planarize, self.endpoint_tol)
         road = rasterize_lines(graph_to_polylines(nodes, edges), height, width, self.line_width)
         targets["keypoint_heatmap"] = targets["node_heatmap"]
+        if self.architecture == "official":
+            keypoints = nodes[node_degrees(len(nodes), edges) != 2]
+            heat = gaussian_heatmap(keypoints, height, width, self.sigma)
+            targets["keypoint_heatmap"] = torch.from_numpy(heat)[None]
         targets["road_mask"] = torch.from_numpy(road.astype(np.float32))[None]
         return targets
 
@@ -192,7 +205,7 @@ class SAMRoadVectorizer(BaseLineVectorizer):
 
     def __init__(
         self,
-        backbone: Union[str, Dict[str, Any]] = "vit_tiny",
+        backbone: Optional[Union[str, Dict[str, Any]]] = None,
         pretrained: bool = False,
         in_channels: int = 3,
         decoder_channels: Sequence[int] = (64, 32, 16),
@@ -201,19 +214,42 @@ class SAMRoadVectorizer(BaseLineVectorizer):
         edge_hidden: int = 64,
         num_sample_pts: int = 5,
         edge_radius: float = 40.0,
-        max_neighbors: int = 8,
+        max_neighbors: Optional[int] = None,
         num_heads: int = 4,
         num_layers: int = 2,
         max_nodes: int = 512,
         max_train_nodes: int = 512,
-        node_threshold: float = 0.3,
-        nms_radius: float = 4.0,
+        node_threshold: Optional[float] = None,
+        nms_radius: Optional[float] = None,
         edge_threshold: float = 0.5,
         node_jitter: float = 0.0,
         as_lines: bool = False,
         loss_weights: Optional[Dict[str, float]] = None,
+        architecture: str = "mini",
+        image_size: int = 512,
+        neighbor_radius: Optional[float] = None,
+        road_threshold: float = 0.364,
+        road_nms_radius: float = 16.0,
     ) -> None:
         super().__init__()
+        if architecture not in ("mini", "official"):
+            raise ValueError("architecture must be mini or official")
+        self.architecture = architecture
+        official = architecture == "official"
+        if backbone is None:
+            backbone = "sam_vit_b" if official else "vit_tiny"
+        if max_neighbors is None:
+            max_neighbors = 16 if official else 8
+        if nms_radius is None:
+            nms_radius = 8.0 if official else 4.0
+        if node_threshold is None:
+            node_threshold = 0.248 if official else 0.3
+        if neighbor_radius is None:
+            neighbor_radius = 64.0 if official else edge_radius
+        if neighbor_radius <= 0 or road_nms_radius < 0:
+            raise ValueError("neighbor_radius must be positive and road_nms_radius nonnegative")
+        self.road_threshold = road_threshold
+        self.road_nms_radius = road_nms_radius
         if max_neighbors < 1 or max_nodes < 1 or max_train_nodes < 1 or nms_radius < 0 or node_jitter < 0:
             raise ValueError("node/neighbor limits must be positive, NMS radius and jitter nonnegative")
         self.in_channels = int(in_channels)
@@ -221,17 +257,30 @@ class SAMRoadVectorizer(BaseLineVectorizer):
         name = cfg.pop("type")
         cfg.setdefault("pretrained", pretrained)
         cfg.setdefault("in_channels", in_channels)
-        if name in ("vit_tiny", "vit_base"):
-            self.backbone = MiniViTBackbone(name, **cfg)
+        if official:
+            if name != "sam_vit_b":
+                raise ValueError("official SAM-Road requires sam_vit_b")
+            cfg.setdefault("img_size", image_size)
+            self.image_encoder = ImageEncoderViT(**cfg)
+            if self.image_encoder.patch_size != 16:
+                raise ValueError("SAM-Road map_decoder requires patch_size=16")
+            self.image_size = self.image_encoder.img_size
+            channels = self.image_encoder.out_channels[0]
+            self.map_decoder = map_decoder(channels)
+            self.bilinear_sampler = BilinearSampler()
+            self.topo_net = TopoNet(channels)
         else:
-            self.backbone = build_line_backbone({"type": name, **cfg}, pretrained, in_channels)
-        self.decoder = UNetDecoder(self.backbone.out_channels, self.backbone.strides,
-                                   decoder_channels, feat_channels, final_stride=4)
-        self.keypoint_head = make_head(feat_channels, 1, feat_channels, bias_init=-2.19)
-        self.road_head = make_head(feat_channels, 1, feat_channels)
-        self.embed_head = nn.Conv2d(feat_channels, embed_dim, 1)
-        self.topo_net = TopoNetEdgeClassifier(embed_dim, edge_hidden, num_sample_pts, edge_radius, num_heads, num_layers)
-        self.edge_radius = float(edge_radius)
+            if name in ("vit_tiny", "vit_base"):
+                self.backbone = MiniViTBackbone(name, **cfg)
+            else:
+                self.backbone = build_line_backbone({"type": name, **cfg}, pretrained, in_channels)
+            self.decoder = UNetDecoder(self.backbone.out_channels, self.backbone.strides,
+                                       decoder_channels, feat_channels, final_stride=4)
+            self.keypoint_head = make_head(feat_channels, 1, feat_channels, bias_init=-2.19)
+            self.road_head = make_head(feat_channels, 1, feat_channels)
+            self.embed_head = nn.Conv2d(feat_channels, embed_dim, 1)
+            self.topo_net = TopoNetEdgeClassifier(embed_dim, edge_hidden, num_sample_pts, neighbor_radius, num_heads, num_layers)
+        self.edge_radius = self.neighbor_radius = float(neighbor_radius)
         self.max_neighbors = int(max_neighbors)
         self.max_nodes = int(max_nodes)
         self.max_train_nodes = int(max_train_nodes)
@@ -240,10 +289,36 @@ class SAMRoadVectorizer(BaseLineVectorizer):
         self.edge_threshold = float(edge_threshold)
         self.node_jitter = float(node_jitter)
         self.as_lines = as_lines
-        self.loss_weights = {"keypoint": 1.0, "road": 1.0, "topology": 1.0}
+        mask_weight = 0.5 if official else 1.0
+        self.loss_weights = {"keypoint": mask_weight, "road": mask_weight, "topology": 1.0}
         self.loss_weights.update(loss_weights or {})
 
+    def load_sam_backbone(self, checkpoint_path, *, interpolation="bicubic"):
+        """Import Meta image_encoder weights. Use bilinear to reproduce htcr initialization."""
+        if self.architecture != "official":
+            raise ValueError("SAM weights require architecture='official'")
+        return load_encoder_weights(self.image_encoder, checkpoint_path, interpolation)
+
+    @classmethod
+    def from_official(cls, checkpoint_path, **kwargs):
+        """Load a complete htcr/sam_road checkpoint at its trained patch resolution."""
+        weights = read_weights(checkpoint_path)
+        pos = weights.get("image_encoder.pos_embed")
+        if pos is None or pos.ndim != 4:
+            raise RuntimeError("Missing or invalid image_encoder.pos_embed")
+        kwargs.setdefault("image_size", pos.shape[1] * 16)
+        kwargs.setdefault("architecture", "official")
+        if kwargs["architecture"] != "official":
+            raise ValueError("Official SAM-Road weights require architecture='official'")
+        model = cls(**kwargs)
+        model.load_state_dict(weights, strict=True)
+        return model
+
     def forward_raw(self, image: Tensor) -> Dict[str, Tensor]:
+        if self.architecture == "official":
+            features = self.image_encoder(image)
+            masks = self.map_decoder(features)[:, :, :image.shape[2], :image.shape[3]]
+            return {"keypoint_logits": masks[:, :1], "road_logits": masks[:, 1:], "image_embed": features}
         features = self.decoder(self.backbone(image))
         return {
             "keypoint_logits": F.interpolate(self.keypoint_head(features), size=image.shape[-2:],
@@ -256,6 +331,14 @@ class SAMRoadVectorizer(BaseLineVectorizer):
     def score_neighbors(
         self, features: Tensor, nodes: Tensor, image_size: Tuple[int, int], adjacency: Optional[Tensor] = None
     ) -> Tuple[Tensor, Tensor, Tensor]:
+        if self.architecture == "official":
+            # Ground truth labels candidates, never changes the candidate set.
+            indices, mask = candidate_neighbors(nodes, self.neighbor_radius, self.max_neighbors)
+            src = torch.arange(len(nodes), device=nodes.device)[:, None].expand_as(indices)
+            pairs = torch.stack((src, indices), -1)
+            sampled = self.bilinear_sampler(features[None], nodes[None])
+            logits, _ = self.topo_net(nodes[None], sampled, pairs[None], mask[None])
+            return indices, mask, logits[0, ..., 0]
         indices, mask = candidate_neighbors(nodes, self.edge_radius, self.max_neighbors, adjacency)
         src = nodes[:, None].expand(-1, indices.shape[1], -1)
         dst = nodes[indices]
@@ -265,8 +348,9 @@ class SAMRoadVectorizer(BaseLineVectorizer):
     def compute_loss(self, outputs: Dict[str, Tensor], batch: Dict[str, Any]) -> Dict[str, Tensor]:
         keypoint = outputs["keypoint_logits"]
         road = outputs["road_logits"]
+        keypoint_loss = F.binary_cross_entropy_with_logits if self.architecture == "official" else heatmap_focal_loss
         losses = {
-            "loss_keypoint": heatmap_focal_loss(keypoint, batch["keypoint_heatmap"].to(keypoint)),
+            "loss_keypoint": keypoint_loss(keypoint, batch["keypoint_heatmap"].to(keypoint)),
             "loss_road": F.binary_cross_entropy_with_logits(road, batch["road_mask"].to(road)),
             "loss_topology": self._topology_loss(outputs["image_embed"], batch, keypoint.shape[-2:]),
         }
@@ -298,6 +382,8 @@ class SAMRoadVectorizer(BaseLineVectorizer):
             return self.topo_net.zero_loss(embedding)
         logits, labels = torch.cat(logits_list), torch.cat(labels_list)
         loss = F.binary_cross_entropy_with_logits(logits, labels, reduction="none")
+        if self.architecture == "official":
+            return loss.mean()
         pos = labels > 0.5
         terms = [loss[subset].mean() for subset in (pos, ~pos) if subset.any()]
         return torch.stack(terms).mean()
@@ -322,6 +408,35 @@ class SAMRoadVectorizer(BaseLineVectorizer):
         keep_tensor = torch.tensor(keep, dtype=torch.long, device=nodes.device)
         return nodes[keep_tensor], scores[keep_tensor]
 
+    def _road_nodes(self, keypoints: Tensor, roads: Tensor) -> Tensor:
+        """Greedy disk NMS with intersections taking priority over road pixels."""
+        h, w = roads.shape[-2:]
+        occupied = np.zeros((h, w), dtype=bool)
+        nodes = []
+        for logits, threshold, radius in (
+            (keypoints, self.node_threshold, self.nms_radius),
+            (roads, self.road_threshold, self.road_nms_radius),
+        ):
+            score = logits[0].float().sigmoid().cpu().numpy()
+            ys, xs = np.nonzero(score > threshold)
+            order = np.argsort(-score[ys, xs], kind="stable")
+            r = int(np.ceil(radius))
+            dy, dx = np.ogrid[-r:r+1, -r:r+1]
+            disk = dx**2 + dy**2 <= radius**2
+            for i in order:
+                y, x = ys[i], xs[i]
+                if occupied[y, x]:
+                    continue
+                nodes.append((x+0.5, y+0.5))
+                if len(nodes) >= self.max_nodes:
+                    break
+                y0, x0 = max(0, y-r), max(0, x-r)
+                y1, x1 = min(h, y+r+1), min(w, x+r+1)
+                occupied[y0:y1, x0:x1] |= disk[y0-y+r:y1-y+r, x0-x+r:x1-x+r]
+            if len(nodes) >= self.max_nodes:
+                break
+        return keypoints.new_tensor(nodes, dtype=torch.float32).reshape(-1, 2)
+
     @torch.no_grad()
     def postprocess(self, outputs: Dict[str, Tensor], batch: Optional[Dict[str, Any]] = None) -> List[VectorCollection]:
         keypoint = outputs["keypoint_logits"]
@@ -329,7 +444,10 @@ class SAMRoadVectorizer(BaseLineVectorizer):
         metas = batch_metas(batch, bsize, h, w)
         results = []
         for b in range(bsize):
-            nodes, _ = self.extract_nodes(keypoint[b])
+            if self.architecture == "official":
+                nodes = self._road_nodes(keypoint[b], outputs["road_logits"][b])
+            else:
+                nodes, _ = self.extract_nodes(keypoint[b])
             indices, mask, logits = self.score_neighbors(outputs["image_embed"][b].float(), nodes, (h, w))
             src = torch.arange(len(nodes), device=nodes.device)[:, None].expand_as(indices)
             pairs = torch.stack([src[mask], indices[mask]], dim=-1).sort(dim=-1).values

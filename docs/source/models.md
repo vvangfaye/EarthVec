@@ -29,14 +29,13 @@ stages account for the difference between model registrations and method rows.
 |---|---|---|---|
 | `centerline_vec` | Multi-task Centerline + Orientation Field $(\cos 2\theta, \sin 2\theta)$ + Junction Heatmap | `centerline_logits`, `direction`, `junction_logits` | Skeletonization, junction clustering, spur pruning, direction-guided gap bridging, topology-preserving DP |
 | `graph_vec` | Keypoint / Junction Detection + Pairwise Edge Adjacency Classifier | `node_logits`, `node_offset`, `embedding` + `score_edges()` | Node NMS, candidate radius pairing, graph edge classification → `GraphFeature` |
-| `sat2graph` | Sat2Graph (ECCV 2020) — dense Graph Tensor Encoding (GTE) | `v_logits`, `v_offset`, `e_logits`, `e_vec` | Vertex NMS, projected edge-tip matching, graph compaction; optional polylines |
-| `sam_road` | SAM-Road (CVPR 2024-inspired lightweight implementation) | `keypoint_logits`, `road_logits`, `image_embed` + `score_neighbors()` | Keypoint NMS, neighbor Transformer topology classification, undirected edge aggregation |
+| `sat2graph` | Sat2Graph (ECCV 2020) | `v_logits`, `v_offset`, `e_logits`, `e_vec` or packed `gte` | Vertex NMS, projected edge-tip matching, graph compaction; optional polylines |
+| `sam_road` | SAM-Road (CVPRW 2024), MiniViT or SAM ViT-B | `keypoint_logits`, `road_logits`, `image_embed` + `score_neighbors()` | Keypoint NMS, neighbor Transformer topology classification, undirected edge aggregation |
 
 ## Raw outputs, targets and training
 
 The configurations under `configs/polygon/` describe architectures and training
-settings. Published dataset scores require a separate evaluation. SAM-Road uses
-a lightweight image encoder with its own weights.
+settings. Published dataset scores require a separate evaluation.
 
 ### HiSup, FFL and HoliTracer
 
@@ -124,7 +123,7 @@ The query budget limits predictable instances; the vertex budget limits each rin
 
 ### Sat2Graph
 
-GTE represents a graph on a grid with `S=target_stride`, `D=num_directions`,
+The default `gte_mode="offset_21ch"` represents a graph on a grid with `S=target_stride`, `D=num_directions`,
 `Hs=ceil(H/S)`, and `Ws=ceil(W/S)` (including partial boundary cells). Raw outputs are
 `v_logits [B,1,Hs,Ws]`, `v_offset [B,2,Hs,Ws]`, `e_logits [B,D,Hs,Ws]`, and
 `e_vec [B,2D,Hs,Ws]`. Offsets are relative to grid-cell centers; edge vectors are
@@ -143,9 +142,23 @@ Key parameters: shared `backbone` (default `resnet34`), `pretrained=False`,
 and `loss_weights`. Encoder stride, direction count, and vector scale must match;
 `node_spacing=12.0` controls target densification.
 
+The [CityScale](../../configs/line/sat2graph_cityscale_paper.yaml) and
+[SpaceNet](../../configs/line/sat2graph_spacenet_paper.yaml) paper configs use
+`gte_mode="official_19ch"`, a stride-one `dla_sat2graph` decoder and 352 px tiles.
+The [Sat2Graph](https://arxiv.org/abs/2007.09547) representation packs one vertex
+logit and six interleaved (edge logit, dx, dy) triples into `gte [B,19,H,W]`.
+The two binary classifiers use a single logit per decision. The linear vectors
+use a 25 px scale. The encoder places one positive per vertex, separates nearby
+unconnected vertices and respects explicit graph IDs at overpasses. Use
+`planarize: false` and imagery at 1 m/px for the configured spacing. Directional
+matching combines endpoint error with forward and reciprocal cosine penalties.
+This path uses graph supervision only and does not import TensorFlow weights.
+For either layout, pass `image_size=(height, width)` to standalone `decode_gte`
+when the grid includes padding. Model predictions use the input extent.
+
 ### SAM-Road
 
-Choose any registered EarthVec backbone (such as `resnet18`, `resnet34`, or `swin_t`),
+In the default `architecture="mini"` mode choose a pyramid backbone (such as `resnet18`, `resnet34`, or `swin_t`),
 or the local mini `vit_tiny`/`vit_base` backbones. The latter are small convolution/ViT pyramids initialized without SAM
 weights (`pretrained=True` is unsupported for mini ViTs).
 `forward_raw` returns full-resolution `keypoint_logits [B,1,H,W]` and
@@ -165,13 +178,37 @@ Key parameters: `backbone="vit_tiny"`, `pretrained=False`, `decoder_channels`,
 `max_train_nodes=512`, `node_threshold=0.3`, `nms_radius=4.0`,
 `edge_threshold=0.5`, `node_jitter`, `as_lines`, and `loss_weights`.
 Encoder `node_spacing`, `sigma`, node/edge budgets, and `line_width` control targets.
-The CityScale config deliberately uses small crops/budgets for an offline lightweight
-baseline, not the official SAM-Road training recipe.
+The [CityScale](../../configs/line/sam_road_cityscale_paper.yaml) and
+[SpaceNet](../../configs/line/sam_road_spacenet_paper.yaml) paper configs use
+`architecture="official"` with SAM ViT-B at 512 and 256 px. The dataset normalizes
+RGB before `forward_raw`. The decoder upsamples stride-16 features into keypoint
+and road masks, cropping right/bottom padding. TopoNet samples the padded feature
+grid at both endpoints and encodes their displacement. Training and inference
+both use at most 16 neighbors within 64 pixels. The loss adds mean mask BCE and
+valid-pair BCE. ONNX export covers the encoder and pixel decoder. Topology scoring
+uses the PyTorch model with the matching trained weights.
+
+```python
+from earthvec.models.line.sam_road import SAMRoadVectorizer
+
+# Initialize just the image encoder from Meta SAM.
+model = SAMRoadVectorizer(architecture="official", image_size=512)
+model.load_sam_backbone("sam_vit_b_01ec64.pth")
+
+# Alternatively, load all three modules at the checkpoint's trained resolution.
+model = SAMRoadVectorizer.from_official("sam_road.ckpt")
+```
+
+The Meta loader resizes absolute positions and global relative positions with
+bicubic interpolation by default. Pass `interpolation="bilinear"` for the
+[htcr/sam_road](https://github.com/htcr/sam_road) initialization rule. The full
+loader expects the standard ViT-B, two-channel map decoder and TopoNet weights.
+Pass the dataset-specific detection thresholds from the corresponding YAML when
+loading weights directly.
 
 ## Building from Config & Training
 
-There are **13 method YAML configs** under `configs/polygon/` and `configs/line/`.
-The four new configs all use `pretrained: false` for offline initialization:
+Examples under `configs/polygon/` and `configs/line/` support offline initialization.
 
 | Method | Config |
 |---|---|
