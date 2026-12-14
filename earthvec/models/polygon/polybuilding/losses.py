@@ -6,7 +6,14 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from .matcher import PolygonHungarianMatcher, batch_targets, generalized_box_iou, polygon_boxes
+from .matcher import (
+    PolygonHungarianMatcher,
+    batch_targets,
+    box_targets,
+    generalized_box_iou,
+    pad_targets,
+    polygon_boxes,
+)
 
 
 class PolyBuildingLoss(nn.Module):
@@ -28,64 +35,81 @@ class PolyBuildingLoss(nn.Module):
         self.matcher = matcher if matcher is not None else PolygonHungarianMatcher()
 
     def forward(self, outputs, batch: dict) -> dict[str, Tensor]:
-        targets = batch_targets(batch, outputs)
-        losses = self._layer(outputs, targets)
+        logits = outputs["class_logits"]
+        if not logits.size(0):
+            # Preserve a differentiable zero for each head, even with no images.
+            batch = {
+                "poly_coords": outputs["poly_coords"][:, :0],
+                "corner_targets": outputs["corner_logits"][:, :0],
+                "vertex_valid": outputs["corner_logits"][:, :0],
+                "poly_valid": logits[:, :0, 0],
+            }
+        padded = pad_targets(batch, logits.device)
+        # Custom matchers keep the public per-image interface. The paper matcher
+        # can reuse the same padded target boxes for final and auxiliary layers.
+        if type(self.matcher) is PolygonHungarianMatcher and not self.matcher.cost_coords:
+            boxes = box_targets(padded)
+            targets = None
+        else:
+            boxes = None
+            targets = batch_targets(batch, outputs, padded=padded)
+        losses = self._layer(outputs, padded, targets, boxes)
         for i, auxiliary in enumerate(outputs.get("aux_outputs", ())):
-            layer = self._layer(auxiliary, targets)
+            layer = self._layer(auxiliary, padded, targets, boxes)
             losses["loss"] = losses["loss"] + layer.pop("loss")
             losses.update({f"{k}_aux_{i}": v for k, v in layer.items()})
         return losses
 
-    def _layer(self, outputs, targets):
+    def _layer(self, outputs, padded, targets, box_data):
         logits = outputs["class_logits"]
         labels = torch.zeros(logits.shape[:2], dtype=torch.long, device=logits.device)
-        coordinate_loss = outputs["poly_coords"].float().sum() * 0
-        corner_loss = outputs["corner_logits"].float().sum() * 0
-        if self.deformable:
-            box_loss = giou_loss = outputs["pred_boxes"].float().sum() * 0
-        count = logits.new_zeros((), dtype=torch.float32)
-        for i, (queries, objects, shifts) in enumerate(self.matcher(outputs, targets)):
-            if not len(queries):
-                continue
-            labels[i, queries] = 1
-            target = targets[i]
-            n = target["poly_coords"].shape[1]
+        if box_data is not None:
+            indices, _ = self.matcher.match_boxes(outputs, *box_data)
+            images, queries, objects = indices.unbind()
+            # Canonical order, no cyclic shifts.
+            idx = images, objects
+        else:
+            matches = self.matcher(outputs, targets)
+            if matches:
+                queries, objects, shifts = (torch.cat(parts) for parts in zip(*matches))
+                images = torch.cat([torch.full_like(q, i) for i, (q, _, _) in enumerate(matches)])
+            else:
+                images = queries = objects = shifts = labels.new_empty(0)
+            n = outputs["poly_coords"].size(2)
             slots = (torch.arange(n, device=logits.device) + shifts[:, None]) % n
-            idx = objects[:, None], slots
-            valid = target["vertex_valid"][idx]
-            coords = target["poly_coords"][idx].masked_fill(~valid[..., None], 0)
-            corners = target["corner_targets"][idx].masked_fill(~valid, 0)
-            if self.training_phase == 1:
-                # All samples on matched polygons are positives before corner refinement.
-                corners = torch.ones_like(corners)
-            error = (outputs["poly_coords"][i, queries] - coords).abs()
-            coordinate_loss = coordinate_loss + error.masked_fill(~valid[..., None], 0).float().sum()
-            error = F.binary_cross_entropy_with_logits(outputs["corner_logits"][i, queries], corners, reduction="none")
-            corner_loss = corner_loss + error.masked_fill(~valid, 0).float().sum()
-            count = count + valid.sum()
-            if self.deformable:
-                boxes = outputs["pred_boxes"][i, queries].float()
-                expected = polygon_boxes(coords.float(), valid)
-                box_loss = box_loss + (boxes - expected).abs().sum()
-                giou_loss = giou_loss + (1 - generalized_box_iou(boxes, expected).diagonal()).sum()
+            idx = images[:, None], objects[:, None], slots
+
+        labels[images, queries] = 1
+        valid = padded["vertex_valid"][idx]
+        coords = padded["poly_coords"][idx].masked_fill(~valid[..., None], 0)
+        corners = padded["corner_targets"][idx].masked_fill(~valid, 0)
+        if self.training_phase == 1:
+            corners = torch.ones_like(corners)
+        count = valid.sum().clamp_min(1)
+        error = (outputs["poly_coords"][images, queries] - coords).abs()
+        coordinate_loss = error.masked_fill(~valid[..., None], 0).float().sum()
+        error = F.binary_cross_entropy_with_logits(outputs["corner_logits"][images, queries], corners, reduction="none")
+        corner_loss = error.masked_fill(~valid, 0).float().sum()
 
         if self.deformable:
-            matched = labels.sum().clamp_min(1)
+            matched = max(1, queries.numel())
+            boxes = outputs["pred_boxes"][images, queries].float()
+            expected = box_data[0][images, objects] if box_data is not None else polygon_boxes(coords, valid)
+            box_loss = (boxes - expected).abs().sum()
+            giou_loss = (1 - generalized_box_iou(boxes, expected, aligned=True)).sum()
             ce = F.cross_entropy(logits.float().transpose(1, 2), labels, reduction="none")
             alpha = torch.where(labels.bool(), 0.25, 0.75)
-            losses = {
-                "loss_class": (alpha * (1 - torch.exp(-ce)).square() * ce).sum() / matched,
-                "loss_bbox": box_loss / matched,
-                "loss_giou": giou_loss / matched,
-                "loss_coords": coordinate_loss / matched,
-                "loss_corner": corner_loss / matched,
-            }
+            class_loss = (alpha * (1 - torch.exp(-ce)).square() * ce).sum() / matched
+            losses = {"loss_class": class_loss, "loss_bbox": box_loss / matched, "loss_giou": giou_loss / matched}
         else:
-            losses = {
-                "loss_class": F.cross_entropy(logits.transpose(1, 2), labels, weight=self.class_weights.to(logits)),
-                "loss_coords": coordinate_loss / (2 * count.clamp_min(1)),
-                "loss_corner": corner_loss / count.clamp_min(1),
-            }
+            class_loss = F.cross_entropy(
+                logits.transpose(1, 2), labels, weight=self.class_weights.to(logits)
+            ) if logits.numel() else logits.sum()
+            losses = {"loss_class": class_loss}
+        # Deformable uses the L1 sum of x and y per vertex. Standard retains
+        # its per-coordinate mean. Both use BCE per valid matched vertex.
+        losses["loss_coords"] = coordinate_loss / (count if self.deformable else 2 * count)
+        losses["loss_corner"] = corner_loss / count
         losses["loss"] = sum(self.loss_weights[key[5:]] * value for key, value in losses.items())
         return losses
 

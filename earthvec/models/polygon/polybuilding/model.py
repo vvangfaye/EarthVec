@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import torch
 from shapely.geometry import Polygon
@@ -78,6 +80,15 @@ class PolyBuildingVectorizer(BasePolygonVectorizer):
             self.coord_head = _prediction_head(hidden_dim, num_vertices * 2)
             self.corner_head = _prediction_head(hidden_dim, num_vertices)
             self.bbox_head = _prediction_head(hidden_dim, 4)
+            # A constant logit difference makes the prior exact for every query.
+            nn.init.zeros_(self.class_head.weight)
+            prior = 0.01
+            with torch.no_grad():
+                self.class_head.bias[0] = 0
+                self.class_head.bias[1] = -math.log((1 - prior) / prior)
+            for head in (self.bbox_head, self.coord_head):
+                nn.init.xavier_uniform_(head[-1].weight, gain=0.01)
+                nn.init.zeros_(head[-1].bias)
         else:
             self.input_proj = nn.Conv2d(self.backbone.out_channels[-1], hidden_dim, 1)
             self.transformer = PolygonQueryTransformer(*args)
@@ -102,24 +113,32 @@ class PolyBuildingVectorizer(BasePolygonVectorizer):
             raise ValueError("training_phase must be 1 or 2")
         self.criterion.training_phase = phase
 
-    def _predict(self, queries):
+    def _predict(self, queries, inv_ref=None):
+        coords = self.coord_head(queries).reshape(queries.size(0), self.num_queries, self.num_vertices, 2)
+        if inv_ref is not None:
+            coords = coords + inv_ref[:, :, None, :]
         result = {
             "class_logits": self.class_head(queries),
-            "poly_coords": self.coord_head(queries).reshape(queries.size(0), self.num_queries,
-                                                          self.num_vertices, 2).sigmoid(),
+            "poly_coords": coords.sigmoid(),
             "corner_logits": self.corner_head(queries),
         }
         if self.architecture == "deformable":
-            result["pred_boxes"] = self.bbox_head(queries).sigmoid()
+            boxes = self.bbox_head(queries)
+            if inv_ref is not None:
+                boxes = torch.cat((boxes[..., :2] + inv_ref, boxes[..., 2:]), dim=-1)
+            result["pred_boxes"] = boxes.sigmoid()
         return result
 
     def forward_raw(self, image: Tensor) -> dict:
         features = self.backbone(image)
         if self.architecture == "deformable":
-            layers = self.transformer(self.input_proj(features))
-            outputs = self._predict(layers[-1])
+            layers, reference = self.transformer(self.input_proj(features), return_reference=True)
+            # In FP16/BF16 the upper clamp can round to 1, making log-odds infinite.
+            ref = reference.float().clamp(1e-4, 1.0 - 1e-4)
+            inv_ref = torch.log(ref / (1.0 - ref)).to(reference.dtype)
+            outputs = self._predict(layers[-1], inv_ref)
             if self.aux_loss and self.training:
-                outputs["aux_outputs"] = [self._predict(q) for q in layers[:-1]]
+                outputs["aux_outputs"] = [self._predict(q, inv_ref) for q in layers[:-1]]
         else:
             outputs = self._predict(self.transformer(self.input_proj(features[-1])))
         if torch.onnx.is_in_onnx_export() or torch.jit.is_tracing():

@@ -15,6 +15,7 @@ from earthvec.deploy.export_onnx import export_onnx, verify_onnx
 from earthvec.models import build_model
 from earthvec.models.polygon.polybuilding import (
     PolyBuildingEncoder,
+    PolyBuildingLoss,
     PolyBuildingVectorizer,
     PolygonHungarianMatcher,
     PolygonQueryTransformer,
@@ -342,9 +343,176 @@ def test_uniform_sampling_two_training_phases():
     phase1 = model.compute_loss(outputs, batch)
     model.criterion.training_phase = 2
     phase2 = model.compute_loss(outputs, batch)
-    assert phase1["loss_corner"] < 0.001 and phase2["loss_corner"] > 10
+    assert phase1["loss_corner"] < 0.001 and phase2["loss_corner"] > 4
     for name in ("loss_coords", "loss_class", "loss_bbox", "loss_giou"):
         torch.testing.assert_close(phase1[name], phase2[name])
+
+
+def test_deformable_prior_and_reference_residuals():
+    torch.manual_seed(7)
+    model = build_model(DEFORM)
+    prior = model.class_head.bias.softmax(0)
+    torch.testing.assert_close(prior, torch.tensor([.99, .01]))
+    for head in (model.bbox_head, model.coord_head):
+        assert not head[-1].bias.count_nonzero()
+        assert 0 < head[-1].weight.abs().max() < .01
+
+    image = torch.randn(2, 3, 64, 64)
+    with torch.no_grad():
+        levels = model.input_proj(model.backbone(image))
+        layers, ref = model.transformer(levels, return_reference=True)
+        assert isinstance(model.transformer(levels), list)
+        for head in (model.coord_head, model.bbox_head):
+            head[-1].weight.zero_()
+        model.bbox_head[-1].bias.copy_(torch.tensor([0., 0., 1., -1.]))
+        assert len(layers) == 2
+
+    outputs = model(image)
+    for out in [outputs, *outputs["aux_outputs"]]:
+        foreground = out["class_logits"].softmax(-1)[..., 1]
+        torch.testing.assert_close(foreground, torch.full_like(foreground, .01))
+        torch.testing.assert_close(out["pred_boxes"][..., :2], ref)
+        torch.testing.assert_close(out["poly_coords"], ref[:, :, None, :].expand_as(out["poly_coords"]))
+        sizes = out["pred_boxes"][..., 2:]
+        torch.testing.assert_close(sizes, torch.tensor([1., -1.]).sigmoid().expand_as(sizes))
+    # Zero residual weights isolate the direct gradient through the reference.
+    outputs["poly_coords"].sum().backward()
+    assert model.transformer.reference.weight.grad.abs().sum() > 0
+
+
+def test_deformable_losses_invariant_to_vertex_budget():
+    criterion = PolyBuildingLoss(deformable=True)
+    square = torch.tensor([[.25, .25], [.25, .75], [.75, .75], [.75, .25]])
+    for n in (8, 96, 192):
+        batch = dict(poly_coords=square.repeat(n // 4, 1)[None, None],
+                     poly_valid=torch.ones(1, 1, dtype=torch.bool),
+                     vertex_valid=torch.ones(1, 1, n, dtype=torch.bool),
+                     corner_targets=torch.zeros(1, 1, n))
+        outputs = dict(poly_coords=torch.full((1, 1, n, 2), .5), corner_logits=torch.zeros(1, 1, n),
+                       class_logits=torch.tensor([[[.99, .01]]]).log(),
+                       pred_boxes=torch.tensor([[[.75, .75, .25, .25]]]))
+        losses = criterion(outputs, batch)
+        assert losses["loss_coords"].item() == pytest.approx(.5)
+        assert losses["loss_corner"].item() == pytest.approx(np.log(2))
+        assert all(.1 < losses["loss_" + key] < 2 for key in ("coords", "corner", "class", "bbox", "giou"))
+        if n == 8:
+            baseline = losses
+        else:
+            torch.testing.assert_close(losses, baseline)
+
+
+@pytest.mark.parametrize("deformable", [False, True])
+def test_zero_image_batch_keeps_zero_gradients(deformable):
+    outputs = dict(poly_coords=torch.empty(0, 2, 8, 2), class_logits=torch.empty(0, 2, 2),
+                   corner_logits=torch.empty(0, 2, 8))
+    if deformable:
+        outputs["pred_boxes"] = torch.empty(0, 2, 4)
+    for t in outputs.values():
+        t.requires_grad_()
+    losses = PolyBuildingLoss(deformable=deformable)(outputs, {})
+    assert all(x == 0 for x in losses.values())
+    losses["loss"].backward()
+    assert all(t.grad is not None for t in outputs.values())
+
+
+def test_deformable_one_cost_transfer_per_layer(monkeypatch):
+    b, q, n = 64, 4, 8
+    batch = _batch([[SQUARE, L_SHAPE], [], [SQUARE], []] * (b // 4))
+    layer = dict(poly_coords=torch.rand(b, q, n, 2), class_logits=torch.randn(b, q, 2),
+                 corner_logits=torch.randn(b, q, n), pred_boxes=torch.rand(b, q, 4))
+    transfers = []
+    cpu = torch.Tensor.cpu
+
+    def track(tensor, *args, **kwargs):
+        assert tensor.is_contiguous()
+        transfers.append(tensor.shape)
+        return cpu(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "cpu", track)
+    criterion = PolyBuildingLoss(deformable=True)
+    criterion(dict(layer, aux_outputs=[layer] * 5), batch)
+    assert transfers == [(b, q + 1, 2)] * 6
+
+
+@pytest.mark.parametrize("deformable", [False, True])
+def test_ragged_matches_losses_and_gradients_against_per_image_reference(deformable):
+    from scipy.optimize import linear_sum_assignment
+    from torch.nn import functional as F
+
+    from earthvec.models.polygon.polybuilding.matcher import batch_targets, generalized_box_iou, polygon_boxes
+
+    torch.manual_seed(41)
+    b, q, n = 4, 3, 8
+    batch = _batch([[SQUARE], [], [L_SHAPE, SQUARE, SQUARE], [L_SHAPE] * 5])
+    batch["poly_valid"][2][1] = False
+    batch["vertex_valid"][2][0, 3:] = False
+    batch["vertex_valid"][3][2] = False
+    for i in (2, 3):
+        mask = ~batch["vertex_valid"][i] | ~batch["poly_valid"][i][:, None]
+        batch["poly_coords"][i][mask] = float("nan")
+        batch["corner_targets"][i][mask] = float("nan")
+    outputs = dict(poly_coords=torch.rand(b, q, n, 2), class_logits=torch.randn(b, q, 2),
+                   corner_logits=torch.randn(b, q, n))
+    if deformable:
+        outputs["pred_boxes"] = torch.rand(b, q, 4)
+    for t in outputs.values():
+        t.requires_grad_()
+    criterion = PolyBuildingLoss(deformable=deformable)
+    targets = batch_targets(batch, outputs)
+    matches = criterion.matcher(outputs, targets)
+    labels = torch.zeros(b, q, dtype=torch.long)
+    coords = corner = bbox = giou = 0.
+    count = 0
+    for i, (rows, objects, shifts) in enumerate(matches):
+        target = targets[i]
+        valid = target["vertex_valid"]
+        usable = torch.where(target["poly_valid"] & valid.any(-1))[0]
+        if not len(usable):
+            assert not len(rows)
+            continue
+        if deformable:
+            gt = polygon_boxes(target["poly_coords"][usable], valid[usable])
+            boxes = outputs["pred_boxes"][i]
+            p = outputs["class_logits"][i].softmax(-1)[:, 1]
+            cls = -.25 * (1 - p).square() * p.log() + .75 * p.square() * (1 - p).log()
+            cost = 2 * cls[:, None] + 5 * torch.cdist(boxes, gt, p=1) - 2 * generalized_box_iou(boxes, gt)
+            r, c = linear_sum_assignment(cost.detach().numpy())
+            np.testing.assert_array_equal(rows.numpy(), r)
+            torch.testing.assert_close(objects, usable[c])
+            assert not shifts.any()
+        labels[i, rows] = 1
+        for row, obj, shift in zip(rows, objects, shifts):
+            slots = (torch.arange(n) + shift) % n
+            slots = slots[valid[obj, slots]]
+            keep = valid[obj].roll(-int(shift))
+            points = target["poly_coords"][obj, slots]
+            coords = coords + (outputs["poly_coords"][i, row, keep] - points).abs().sum()
+            corner = corner + F.binary_cross_entropy_with_logits(
+                outputs["corner_logits"][i, row, keep], target["corner_targets"][obj, slots], reduction="sum"
+            )
+            count += len(slots)
+            if deformable:
+                gt = polygon_boxes(points, torch.ones(len(points), dtype=torch.bool))
+                pred = outputs["pred_boxes"][i, row]
+                bbox = bbox + (pred - gt).abs().sum()
+                giou = giou + 1 - generalized_box_iou(pred[None], gt[None])[0, 0]
+
+    logits = outputs["class_logits"].transpose(1, 2)
+    expected = {"loss_corner": corner / count, "loss_coords": coords / (count if deformable else 2 * count)}
+    if deformable:
+        matched = labels.sum()
+        ce = F.cross_entropy(logits, labels, reduction="none")
+        alpha = torch.where(labels.bool(), .25, .75)
+        expected.update(loss_class=(alpha * (1 - (-ce).exp()).square() * ce).sum() / matched,
+                        loss_bbox=bbox / matched, loss_giou=giou / matched)
+    else:
+        assert any(shifts.any() for _, _, shifts in matches)
+        expected["loss_class"] = F.cross_entropy(logits, labels, weight=criterion.class_weights)
+    expected["loss"] = sum(criterion.loss_weights[k[5:]] * v for k, v in expected.items())
+    actual = criterion(outputs, batch)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=1e-5)
+    gradients = [torch.autograd.grad(loss["loss"], tuple(outputs.values())) for loss in (actual, expected)]
+    torch.testing.assert_close(*gradients, rtol=0, atol=1e-5)
 
 
 def test_corner_nms_wraps_ring_and_filters_straight_edge_neighbors():

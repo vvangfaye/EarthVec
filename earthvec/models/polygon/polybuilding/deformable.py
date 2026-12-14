@@ -129,7 +129,8 @@ class DeformableTransformer(nn.Module):
         self.encoder = nn.ModuleList(_DeformableLayer(*args) for _ in range(num_encoder_layers))
         self.decoder = nn.ModuleList(_DeformableLayer(*args, decoder=True) for _ in range(num_decoder_layers))
 
-    def forward(self, features):
+    def forward(self, features, *, return_reference: bool = False):
+        """Optionally expose the shared decoder reference without changing the list API."""
         shapes = [x.shape[-2:] for x in features]
         centers, sizes = zip(*(_level_geometry(x) for x in features))
         sizes = torch.stack(sizes, 1)
@@ -148,4 +149,4 @@ class DeformableTransformer(nn.Module):
         for layer in self.decoder:
             target = layer(target, query_pos, reference, memory, shapes, sizes)
             outputs.append(target)
-        return outputs
+        return (outputs, reference) if return_reference else outputs
