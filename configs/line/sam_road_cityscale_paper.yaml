@@ -30,5 +30,7 @@ train:
   batch_size: 16
   lr: 0.001
 infer:
+  patches_per_edge: 16
+  sample_margin: 64
   tile_size: 512
   overlap: 128

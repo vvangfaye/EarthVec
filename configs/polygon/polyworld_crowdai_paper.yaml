@@ -16,6 +16,7 @@ model:
   train_vertex_jitter: 1.0
   loss_weights: {vertex: 1.0, perm: 1.0, refine: 0.25, angle: 1.0, smooth: 0.0}
 data:
+  normalize: {mode: scale}  # uint8 RGB / 255
   transforms:
     - {type: resize, height: 320, width: 320}
     - {type: random_flip}

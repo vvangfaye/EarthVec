@@ -19,6 +19,9 @@ files under `<paper>/<dataset>/best_model.pth`, `<paper>/<dataset>.ckpt` or
 `<paper>_<dataset>.pt` (the three extensions are interchangeable). It also
 recognizes the original HiSup names, the PolyWorld three-file release and the
 HoliTracer stage pairs under `{whubuilding,glhwater,vhrroad}/{seg,vector}/best_model.pth`.
+The scanner also recognizes `ffl/ffl_{crowdai,inria}_uresnet101.tar` and
+`sam_road/{cityscale_vitb_512_e10,spacenet_vitb_256_e10}.ckpt`. The Inria
+UNet16 field-only release lacks the segmentation head required for evaluation.
 Pass other paths explicitly to the evaluation command.
 
 - `ready_eval` indicates a labeled split and the expected files. Evaluation
@@ -52,7 +55,48 @@ the registry YAML. Remove `--max-images` for a complete split. The limit counts
 **full scenes**. Batch size controls windows or small chips and the VLR tracer
 batch. A full HoliTracer scene can require thousands of encoder windows.
 
-HoliTracer uses reflected RGB context, bilinear resampling, half-window steps,
+## Benchmark protocols
+
+```bash
+python tools/reproduce/check_readiness.py --small
+python tools/reproduce/eval_paper.py --paper hisup --dataset crowdai --small
+python tools/reproduce/eval_paper.py --paper polyworld --dataset crowdai --small
+python tools/reproduce/eval_paper.py --paper ffl --dataset crowdai --small
+python tools/reproduce/eval_paper.py --paper ffl --dataset inria --polygonize-method asm
+python tools/reproduce/eval_paper.py --paper sam_road --dataset spacenet3_roads
+```
+
+**CrowdAI** uses `val/annotation.json` (60,317 images). Both commands accept
+`--small` for `val/annotation-small.json` (1,820 images). Single-class labels
+and predictions use category 1 in the metrics and exported COCO files. Source
+annotations retain their original IDs. Install `pycocotools` for standard mask AP.
+
+**PolyWorld** uses 320 px RGB chips divided by 255. With released weights,
+`--bn-mode auto` selects training mode under `torch.no_grad()` and a default
+batch size of 6. Batch composition affects the predictions. Native EarthVec
+checkpoints default to evaluation mode. Use `--bn-mode eval` or
+`--bn-mode train` and `--batch-size` to override these settings.
+
+**FFL** standardizes each RGB channel over the full image after scaling to
+[0, 1]. CrowdAI keeps its native 300 px grid. Inria blends segmentation
+probabilities and frame fields from 1024 px windows with 200 px overlap using
+[distance-to-border weights](https://github.com/Lydorn/Polygonization-by-Frame-Field-Learning/blob/master/frame_field_learning/inference.py).
+Polygonization runs once per scene. The YAML selects the method unless
+`--polygonize-method simple`, `acm` or `asm` overrides it. For mask-labeled
+building scenes, `overall_pixel_IoU`, `overall_pixel_F1` and `overall_pixel_Acc`
+pool pixel counts over all scenes using every predicted polygon. Standard
+COCO AP retains its limit of 100 detections per image.
+
+**SAM-Road** in official mode averages overlapping mask probabilities, extracts
+nodes once per scene, then scores neighbors in batches using cached embeddings.
+The evaluator averages both directions and all observations of each undirected
+edge before thresholding. [CityScale](https://github.com/htcr/sam_road/blob/main/config/toponet_vitb_512_cityscale.yaml)
+uses 16 windows per axis and a 64 px margin. For 400 px SpaceNet scenes the
+default is 2 windows per axis with no margin. Set `--patches-per-edge 16` for
+the denser [upstream SpaceNet grid](https://github.com/htcr/sam_road/blob/main/config/toponet_vitb_256_spacenet.yaml).
+The JSON records the grid and edge aggregation. APLS and TOPO-F1 use EarthVec metrics.
+
+**HoliTracer** uses reflected RGB context, bilinear resampling, half-window steps,
 and classification after averaging full-scene logits. The WHU context factors
 are 1, 3 and 6. GLH and VHR use 1, 5 and 10. The release inference spacing is
 25 px for WHU and 50 px for GLH and VHR. A custom YAML controls tracer spacing

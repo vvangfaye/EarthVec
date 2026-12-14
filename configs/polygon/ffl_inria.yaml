@@ -66,6 +66,6 @@ train:
   num_workers: 4
 
 infer:
-  tile_size: 512
-  overlap: 128
+  tile_size: 1024  # eval_paper blends dense maps before polygonization.
+  overlap: 200
   batch_size: 4

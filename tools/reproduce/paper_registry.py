@@ -57,7 +57,7 @@ DATASETS = {
         "Use the authors' split of 2549 non-empty training chips at 1 m/px (400 px). "
         "Sat2Graph uses 80/15/5 train/test/val. SAM-Road reports 382 test images. Raw AWS train is not a test split.",
         SAM_REPO + "#spacenet",
-        ("spacenet3", "spacenet", "v6_raw/spacenet/SN3_roads", "SN3_roads"),
+        ("spacenet_1m", "spacenet3", "spacenet", "v6_raw/spacenet/SN3_roads", "SN3_roads"),
     ),
     "spacenet5_roads": Dataset(
         "test",
@@ -226,5 +226,8 @@ def resolve_root(base: Path, name: str) -> Path:
     """Accept the dataset itself, a collection or the local HoliTracer data root."""
     for relative in (name, *DATASETS[name].directories):
         if (base / relative).is_dir():
-            return base / relative
+            base = base / relative
+            break
+    if name == "cityscale" and (base / "data/data_split.json").is_file():
+        return base / "data"
     return base

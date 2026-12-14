@@ -27,13 +27,16 @@ if __package__ in (None, ""):
 import cv2
 import numpy as np
 import torch
+from scipy.ndimage import distance_transform_edt
 
 from earthvec.core.config import load_config
 from earthvec.core.structures import GeoMeta, VectorCollection
 from earthvec.datasets.base import mask_to_vectors
 from earthvec.engine.predictor import GeoInferencePipeline
 from earthvec.geo.raster import RasterReader
+from earthvec.geo.tiling import TileGrid
 from earthvec.metrics import LineMetrics, PolygonMetrics, mask_metrics, pixel_metrics, polis
+from earthvec.metrics.polygon import _binary_counts, _binary_scores
 from earthvec.models import build_model
 from earthvec.models.line.sam_road import SAMRoadVectorizer
 from earthvec.models.polygon.ffl.model import FFLVectorizer
@@ -43,11 +46,21 @@ from earthvec.models.polygon.holitracer import (
     mask_contour_reconstruction,
 )
 from earthvec.models.polygon.polyworld.model import PolyWorldVectorizer
+from earthvec.postprocess.line_extract import compact_graph, graph_to_collection
+from earthvec.postprocess.polygonize import rasterize_polygons
 from tools.reproduce.check_readiness import checkpoint_files, scenes, write
 from tools.reproduce.paper_registry import DATASETS, PAPERS, ROOT, resolve_root
+from tools.reproduce.sam_road import graph_points, patch_origins, score_edges
 
 HOLI_LIMITS = [500, 1000, 2000]
 HOLI_AREAS = [[0, 1e10], [0, 128**2], [128**2, 512**2], [512**2, 1e10]]
+
+
+def _official_polyworld(source, params):
+    model = PolyWorldVectorizer.from_official(source, **params)
+    # Distinguish release bundles from native EarthVec states using the same architecture.
+    model.official_polyworld_weights = True
+    return model
 
 
 def load_model(paper, config, checkpoints):
@@ -70,9 +83,11 @@ def load_model(paper, config, checkpoints):
     if paper == "polyworld" and (
         path.is_dir() or path.name in {"polyworld_backbone", "polyworld_matching", "polyworld_seg_head"}
     ):
-        return PolyWorldVectorizer.from_official(path, **params)
+        return _official_polyworld(path, params)
     state = torch.load(path, map_location="cpu", weights_only=True)
     for key in ("state_dict", "model_state_dict", "model", "net"):
+        if paper == "polyworld" and key == "model" and "matching" in state:
+            break
         if isinstance(state.get(key), dict):
             state = state[key]
             break
@@ -81,8 +96,12 @@ def load_model(paper, config, checkpoints):
         params.pop("official_decoder", None)
         params.pop("backbone", None)
         return FFLVectorizer.from_official(state, **params)
-    if paper == "polyworld" and any(k.startswith(("polyworld_", "seg_head.", "head_ver.")) for k in state):
-        return PolyWorldVectorizer.from_official(state, **params)
+    if paper == "polyworld" and any(
+        k.partition(".")[0]
+        in {"polyworld_backbone", "polyworld_matching", "polyworld_seg_head", "seg_head", "head_ver"}
+        for k in state
+    ):
+        return _official_polyworld(state, params)
     model = build_model(dict(type=paper, **params))
     model.load_state_dict(state, strict=True)
     return model
@@ -230,11 +249,14 @@ def _coco_ap(images, truth, predictions, legacy=False):
     with contextlib.redirect_stdout(io.StringIO()):
         gt = COCO()
         gt.dataset = dict(
-            images=images, annotations=[dict(a) for a in truth], categories=[{"id": 1, "name": "foreground"}], info={}
+            images=images,
+            annotations=[dict(a, category_id=1) for a in truth],
+            categories=[{"id": 1, "name": "foreground"}],
+            info={},
         )
         gt.createIndex()
         if predictions:
-            dt = gt.loadRes([dict(a) for a in predictions])
+            dt = gt.loadRes([dict(a, category_id=1) for a in predictions])
         else:
             dt = COCO()
             dt.dataset = {**gt.dataset, "annotations": []}
@@ -294,7 +316,77 @@ def _polygon_scores(evaluator, images, truth, predictions, pixels, holi):
     return metrics, "pycocotools" if standard is not None else "earthvec.metrics"
 
 
-def _crowd_batch(pipeline, items, transforms):
+def _ffl_input(rgb):
+    """Lydorn channel statistics on the entire RGB image, before tiling."""
+    data = rgb.astype(np.float32) / 255.0
+    mean, std = cv2.meanStdDev(data)
+    data -= mean.ravel().astype(np.float32)
+    data /= np.maximum(std.ravel().astype(np.float32), 1e-6)
+    return torch.from_numpy(data).permute(2, 0, 1).contiguous()
+
+
+@torch.no_grad()
+def ffl_scene(pipeline, rgb):
+    """Blend segmentation probabilities and frame fields, then polygonize once."""
+    h, w = rgb.shape[:2]
+    image = _ffl_input(rgb)
+    size = pipeline.tile_size
+    tiles = TileGrid(h, w, size, pipeline.overlap)
+    # The external zero border gives each boundary pixel positive weight.
+    ph, pw = min(h, size), min(w, size)
+    weight = distance_transform_edt(np.pad(np.ones((ph, pw), bool), 1))[1:-1, 1:-1]
+    weight = torch.from_numpy(weight).float()
+    total = torch.zeros(h, w)
+    fused = {}
+    for start in range(0, len(tiles), pipeline.batch_size):
+        chunk = tiles[start : start + pipeline.batch_size]
+        windows = [(slice(t.row_off, t.row_off + ph), slice(t.col_off, t.col_off + pw)) for t in chunk]
+        inputs = torch.stack([image[:, y, x] for y, x in windows]).to(pipeline.device)
+        with torch.autocast(pipeline.device.type, enabled=pipeline.amp):
+            outputs = pipeline.model.forward_raw(inputs)
+        for y, x in windows:
+            total[y, x] += weight
+        for name, tensor in outputs.items():
+            if name not in fused:
+                fused[name] = torch.zeros(1, tensor.shape[1], h, w)
+            for (y, x), values in zip(windows, tensor.float().cpu()):
+                fused[name][0, :, y, x].addcmul_(values, weight)
+    for tensor in fused.values():
+        tensor.div_(total)
+    return pipeline.model.postprocess(fused, {"meta": [GeoMeta(h, w)]})[0]
+
+
+@torch.no_grad()
+def sam_road_scene(pipeline, rgb, patches_per_edge, sample_margin=0):
+    """Fuse overlapping SAM masks, then query cached embeddings with one global node set."""
+    model, size, device = pipeline.model, pipeline.tile_size, pipeline.device
+    h, w = rgb.shape[:2]
+    origins = patch_origins(h, w, size, patches_per_edge, sample_margin)
+    image = pipeline._to_tensor(rgb, None)
+    if min(h, w) < size:
+        image = torch.nn.functional.pad(image, (0, max(0, size - w), 0, max(0, size - h)))
+    maps = torch.zeros(2, *image.shape[-2:])
+    counts = torch.zeros_like(maps[0])
+    batches = []
+    for start in range(0, len(origins), pipeline.batch_size):
+        chunk = origins[start : start + pipeline.batch_size]
+        inputs = torch.stack([image[:, y : y + size, x : x + size] for x, y in chunk])
+        with torch.autocast(device.type, enabled=pipeline.amp):
+            raw = model.forward_raw(inputs.to(device))
+        batches.append((chunk, raw["image_embed"].cpu()))
+        masks = torch.cat([raw["keypoint_logits"], raw["road_logits"]], dim=1).float().sigmoid().cpu()
+        for (x, y), mask in zip(chunk, masks):
+            maps[:, y : y + size, x : x + size] += mask
+            counts[y : y + size, x : x + size] += 1
+    # Margins excluded by the official sampling grid remain background.
+    maps.div_(counts.clamp_min_(1))
+    points = graph_points(maps[:, :h, :w].numpy(), model)
+    edges, scores = score_edges(model, points, batches, size, device)
+    points, edges = compact_graph(points, edges)
+    return graph_to_collection(points, edges, scores, GeoMeta(h, w), model.as_lines)
+
+
+def _crowd_batch(pipeline, items, transforms, *, ffl=False):
     """Apply the validation resize once and map predictions back to native chip coordinates."""
     size = next(((t["width"], t["height"]) for t in transforms if t["type"] == "resize"), None)
     inputs, metas, originals = [], [], []
@@ -302,9 +394,9 @@ def _crowd_batch(pipeline, items, transforms):
         with RasterReader(scene.path) as reader:
             rgb = reader.read()
             originals.append(reader.meta)
-        if size:
+        if size and not ffl:
             rgb = cv2.resize(rgb, size)
-        inputs.append(pipeline._to_tensor(rgb, None))
+        inputs.append(_ffl_input(rgb) if ffl else pipeline._to_tensor(rgb, None))
         metas.append(GeoMeta(*rgb.shape[:2]))
     results = pipeline._run(torch.stack(inputs), metas)
     for pred, src, dst in zip(results, metas, originals):
@@ -324,7 +416,19 @@ def evaluate(args):
     infer = cfg.get("infer", {})
     data = cfg.get("data", {})
     size = int(infer.get("tile_size", data.get("tile_size", 512)))
-    batch_size = args.batch_size
+    ffl = paper == "ffl"
+    sam = paper == "sam_road" and cfg["model"].get("architecture") == "official"
+    if args.small and (dataset != "crowdai" or split != "val"):
+        raise ValueError("--small applies only to CrowdAI validation")
+    if args.polygonize_method:
+        if not ffl:
+            raise ValueError("--polygonize-method applies only to FFL")
+        cfg["model"]["polygonize_method"] = args.polygonize_method
+    if args.patches_per_edge and not sam:
+        raise ValueError("--patches-per-edge requires official SAM-Road")
+    if sam:
+        patches_per_edge = args.patches_per_edge or infer.get("patches_per_edge", 2)
+        sample_margin = infer.get("sample_margin", 0)
     root = resolve_root(args.data_root, dataset)
     holi = paper == "holitracer"
     if args.seg_checkpoint or args.tracer_checkpoint:
@@ -337,7 +441,7 @@ def evaluate(args):
         paths = checkpoint_files(args.weights_root, paper, dataset)
     if not paths:
         raise ValueError("No checkpoint found. Supply trained weights before evaluation.")
-    records, roads = scenes(root, dataset, split, args.max_images)
+    records, roads = scenes(root, dataset, split, args.max_images, small=args.small)
     if roads and args.save_coco:
         raise ValueError("--save-coco requires a polygon model")
     device = torch.device(args.device)
@@ -347,6 +451,11 @@ def evaluate(args):
         # configs/vector_config/vhrroad_infer.yaml uses 50, training uses 25.
         cfg["model"]["tracer"]["d"] = 50.0
     model = load_model(paper, cfg["model"], paths).to(device).eval()
+    official_polyworld = getattr(model, "official_polyworld_weights", False)
+    batch_size = args.batch_size or (6 if official_polyworld else 1)
+    bn_mode = args.bn_mode
+    if bn_mode == "auto":
+        bn_mode = "train" if official_polyworld else "eval"
     if holi:
         if not model.requires_multiscale_context or model.tracer_model is None:
             raise ValueError("HoliTracer requires context and a tracer")
@@ -363,19 +472,29 @@ def evaluate(args):
             amp=args.amp,
             skip_empty=False,
         )
+    # GeoInferencePipeline sets eval() in its constructor. Apply the release mode last.
+    model.train(bn_mode == "train")
     evaluator = (
         LineMetrics(compute_distances=False)
         if roads
         else PolygonMetrics(**({"max_dets": HOLI_LIMITS, "area_ranges": HOLI_AREAS} if holi else {}))
     )
     images, truth, predictions, pixels = [], [], [], []
+    pixel_counts = np.zeros(4, dtype=np.int64)
     for i, scene in enumerate(records):
         if dataset == "crowdai":
             if i % batch_size == 0:
-                chips = _crowd_batch(pipeline, records[i : i + batch_size], data.get("val_transforms", []))
+                chips = _crowd_batch(pipeline, records[i : i + batch_size], data.get("val_transforms", []), ffl=ffl)
             pred = next(chips)
         elif holi:
             pred, mask = holitracer_scene(model, scene.path, size, batch_size, device, args.amp)
+        elif sam or ffl:
+            with RasterReader(scene.path) as reader:
+                rgb = reader.read()
+            if sam:
+                pred = sam_road_scene(pipeline, rgb, patches_per_edge, sample_margin)
+            else:
+                pred = ffl_scene(pipeline, rgb)
         else:
             pred = pipeline.predict_raster(scene.path, to_geo=False)
         meta = pred.meta
@@ -386,6 +505,9 @@ def evaluate(args):
                 gt = gt.map_coords(lambda xy: np.stack([xy[:, 0], meta.height - xy[:, 1]], axis=1))
             evaluator.update(pred, gt)
             continue
+        # Reports and saved predictions use one foreground ID for all single-class benchmarks.
+        for feature in pred:
+            feature.category_id = 1
         if scene.mask:
             with RasterReader(scene.mask, [1]) as reader:
                 gt_mask = reader.read()[..., 0] > 0
@@ -393,13 +515,18 @@ def evaluate(args):
                 raise ValueError(f"Image and mask sizes disagree for {scene.path}")
             if holi:
                 pixels.append(mask_metrics(mask, gt_mask))
+            else:
+                mask = rasterize_polygons([f.geometry for f in pred], meta.height, meta.width)
+            pixel_counts += _binary_counts(mask, gt_mask)
         if scene.annotations is not None:
             if holi:
                 # Legacy COCO records use pixel indices, EarthVec uses corner coordinates.
                 pred = pred.translate(-LEGACY_OFFSET, -LEGACY_OFFSET)
-            gt = VectorCollection.from_coco_annotations(scene.annotations, meta)
-            for a in scene.annotations:
-                truth.append({**a, "id": len(truth) + 1, "iscrowd": a.get("iscrowd", 0)})
+            annotations = [dict(a, category_id=1) for a in scene.annotations]
+            gt = VectorCollection.from_coco_annotations(annotations, meta)
+            for a in annotations:
+                a.update(id=len(truth) + 1, iscrowd=a.get("iscrowd", 0))
+                truth.append(a)
         else:
             gt = mask_to_vectors(gt_mask.astype(np.uint8), meta, min_area=0)
             truth.extend(gt.to_coco_annotations(scene.image_id, len(truth) + 1))
@@ -414,6 +541,13 @@ def evaluate(args):
         backend = "earthvec.metrics"
     else:
         metrics, backend = _polygon_scores(evaluator, images, truth, predictions, pixels, holi)
+        if pixel_counts.sum():
+            overall = _binary_scores(*pixel_counts)
+            metrics.update(
+                overall_pixel_IoU=_percent(overall["iou"]),
+                overall_pixel_F1=_percent(overall["f1"]),
+                overall_pixel_Acc=_percent(overall["accuracy"]),
+            )
         if args.save_coco:
             write(args.save_coco, json.dumps(predictions, allow_nan=False))
     protocol = dict(
@@ -421,8 +555,34 @@ def evaluate(args):
         device=args.device,
         amp=args.amp,
         batch_size=batch_size,
+        bn_mode=bn_mode,
         units="percent except PoLiS (px), MTA (degrees), N-ratio (ratio)",
     )
+    if dataset == "crowdai":
+        protocol.update(small=args.small, annotation="annotation-small.json" if args.small else "annotation.json")
+    if ffl:
+        protocol.update(
+            normalize="per_image_rgb_01", polygonize_method=model.polygonize_method, seg_channels=model.seg_channels
+        )
+        if dataset == "inria":
+            protocol.update(overlap=pipeline.overlap, fusion="distance_transform_edt")
+    elif paper == "polyworld":
+        protocol.update(normalize=pipeline.norm, official_weights=official_polyworld)
+    if sam:
+        protocol.update(
+            inference="sam_road_scene",
+            patches_per_edge=patches_per_edge,
+            sample_margin=sample_margin,
+            edge_aggregation="undirected_mean",
+            max_neighbors=model.max_neighbors,
+            neighbor_radius=model.neighbor_radius,
+            edge_threshold=model.edge_threshold,
+        )
+    if pixel_counts.sum():
+        protocol.update(
+            overall_pixel_source="Stage 1 vs mask" if holi else "all rasterized polygons vs mask",
+            coco_max_dets=100,
+        )
     if holi:
         protocol.update(
             multiscale_factors=model.multiscale_factors,
@@ -435,7 +595,7 @@ def evaluate(args):
     return dict(
         paper=paper,
         dataset=dataset,
-        split=split,
+        split="val-small" if args.small else split,
         config=str(config_path),
         data_root=str(root),
         checkpoints=list(map(str, paths)),
@@ -470,7 +630,11 @@ def main(argv=None):
     parser.add_argument("--tracer-checkpoint", type=Path)
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     parser.add_argument("--amp", action="store_true")
-    parser.add_argument("--batch-size", type=positive, default=1)
+    parser.add_argument("--batch-size", type=positive, help="Default 6 for released PolyWorld, 1 otherwise")
+    parser.add_argument("--small", action="store_true", help="Use CrowdAI annotation-small.json")
+    parser.add_argument("--bn-mode", choices=["auto", "eval", "train"], default="auto")
+    parser.add_argument("--polygonize-method", choices=["simple", "acm", "asm"], help="FFL polygonizer")
+    parser.add_argument("--patches-per-edge", type=positive, help="Override SAM-Road sampling density")
     parser.add_argument("--max-images", type=positive)
     parser.add_argument("--output-json", type=Path)
     parser.add_argument("--save-coco", type=Path)

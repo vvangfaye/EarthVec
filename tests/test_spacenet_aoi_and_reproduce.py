@@ -15,7 +15,9 @@ import yaml
 from shapely.geometry import LineString, box, mapping
 
 from earthvec.core.config import load_config
+from earthvec.core.structures import PolygonFeature, VectorCollection
 from earthvec.datasets import build_dataset
+from earthvec.engine.predictor import GeoInferencePipeline
 from earthvec.models import build_model
 from tools.reproduce import check_readiness, eval_paper
 from tools.reproduce.paper_registry import DATASETS, PAPERS, ROOT
@@ -282,7 +284,11 @@ def test_road_cli(tmp_path, name, monkeypatch):
 
     monkeypatch.setattr(LineStitcher, "__call__", stitch)
     report = _run(tmp_path, cfg, "cityscale", ["--checkpoint", str(path)])
-    assert counts == [4]
+    if name == "sam_road":
+        assert counts == []  # The official two-pass path never stitches tile graphs.
+        assert report["protocol"]["inference"] == "sam_road_scene"
+    else:
+        assert counts == [4]
     assert report["metrics"] == {"APLS": 0, "TOPO-F1": 0, "Buffer-F1": 0}
 
 
@@ -303,6 +309,7 @@ def test_crowd_cli(tmp_path):
     path = tmp_path / "earthvec.pth"
     torch.save({"model": build_model(cfg).state_dict()}, path)
     report = _run(tmp_path, cfg, "crowdai", ["--checkpoint", str(path)])
+    assert report["protocol"]["bn_mode"] == "eval"
     assert report["metrics"]["AP"] == 0
     rows = check_readiness.inspect(tmp_path, tmp_path / "none")
     assert {r["status"] for r in rows if r["dataset"] == "crowdai"} == {"missing_checkpoint", "needs_training"}
@@ -337,12 +344,24 @@ def test_spacenet_manifest_vs_raw_train(tmp_path):
         ),
     ],
 )
-def test_strict_polygon_cli(tmp_path, cfg):
+def test_strict_polygon_cli(tmp_path, cfg, monkeypatch):
     _image(tmp_path / "crowdai/val/images/a.png", 96)
     _coco(tmp_path / "crowdai/val", "annotation.json")
     path = tmp_path / "model.pth"
+    if cfg["type"] == "ffl":
+        forward = eval_paper.FFLVectorizer.forward_raw
+
+        def check_native(model, x):
+            # The fixture config requests a resize to 64. FFL keeps the chip's native grid.
+            assert x.shape == (1, 3, 96, 96)
+            torch.testing.assert_close(x.mean((2, 3)), torch.zeros(1, 3), atol=1e-5, rtol=0)
+            torch.testing.assert_close(x.std((2, 3), unbiased=False), torch.ones(1, 3))
+            return forward(model, x)
+
+        monkeypatch.setattr(eval_paper.FFLVectorizer, "forward_raw", check_native)
     torch.save({"state_dict": {"module." + k: v for k, v in build_model(cfg).state_dict().items()}}, path)
     report = _run(tmp_path, cfg, "crowdai", ["--checkpoint", str(path)])
+    assert report["protocol"]["bn_mode"] == "eval"
     assert {"AP", "AP50", "AP75", "CIoU", "IoU", "PoLiS", "MTA", "N-ratio"} <= report["metrics"].keys()
 
 
@@ -381,3 +400,220 @@ def test_holi_reflect_padding_and_average_logits():
         offset = 48 - side // 2
         crop = cv2.resize(padded[offset : offset + side, offset : offset + side], (16, 16))
         assert torch.equal(batches[0][k], eval_paper._normalize(crop))
+
+
+@pytest.mark.parametrize("mode,expected,batch", [("auto", "train", 6), ("eval", "eval", 2)])
+def test_crowd_small_category_and_polyworld_bn(tmp_path, monkeypatch, mode, expected, batch):
+    root = tmp_path / "crowdai/val"
+    _image(root / "images/a.png", 96)
+    _coco(root, "annotation.json")
+    full = json.loads((root / "annotation.json").read_text())
+    full["annotations"][0]["category_id"] = 100
+    full["categories"][0]["id"] = 100
+    _write(root / "annotation.json", full)
+    small = {
+        "images": [dict(full["images"][0], id=i) for i in range(1, 7)],
+        "annotations": [dict(full["annotations"][0], image_id=i, id=i) for i in range(1, 7)],
+        "categories": full["categories"],
+    }
+    _write(root / "annotation-small.json", small)
+    assert len(check_readiness.scenes(root.parent, "crowdai", "val")[0]) == 1
+    rows = check_readiness.inspect(tmp_path, tmp_path, small=True)
+    assert all(r["images"] == 6 and r["split"] == "val-small" for r in rows if r["dataset"] == "crowdai")
+
+    calls = []
+
+    class Release(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.bn = torch.nn.BatchNorm2d(3)
+
+        def forward_raw(self, x):
+            assert self.bn.training == (expected == "train")
+            assert not torch.is_grad_enabled()
+            assert x.shape == (batch, 3, 320, 320)
+            assert x.min() == 0 and x.max().item() == pytest.approx(235 / 255)
+            calls.append(len(x))
+            return {"features": self.bn(x)}
+
+        def postprocess(self, raw, data):
+            poly = box(8, 8, 88, 88)
+            return [
+                VectorCollection([PolygonFeature(poly, category_id=42)], meta).scale(320 / 96, 320 / 96)
+                for meta in data["meta"]
+            ]
+
+    monkeypatch.setattr(eval_paper.PolyWorldVectorizer, "from_official", lambda *a, **kw: Release())
+    if mode == "eval":
+        # Also exercise the polygon evaluator when pycocotools is installed.
+        monkeypatch.setitem(sys.modules, "pycocotools.coco", None)
+    output, saved = tmp_path / "metrics.json", tmp_path / "pred.json"
+    args = [
+        "--paper",
+        "polyworld",
+        "--dataset",
+        "crowdai",
+        "--small",
+        "--data-root",
+        str(tmp_path),
+        "--checkpoint",
+        str(tmp_path),
+        "--output-json",
+        str(output),
+        "--save-coco",
+        str(saved),
+    ]
+    if mode != "auto":
+        args += ["--bn-mode", mode, "--batch-size", str(batch)]
+    eval_paper.main(args)
+    report = json.loads(output.read_text())
+    assert report["protocol"]["bn_mode"] == expected and report["protocol"]["batch_size"] == batch
+    assert report["metrics"]["AP"] == pytest.approx(100)
+    assert calls == [batch] * (6 // batch)
+    assert {a["category_id"] for a in json.loads(saved.read_text())} == {1}
+    assert json.loads((root / "annotation-small.json").read_text()) == small
+
+
+def test_ffl_distance_blending_and_scene_normalization():
+    rgb = np.zeros((8, 16, 3), np.uint8)
+    rgb[:, :, 0] = np.arange(16)
+    rgb[:, :, 1] = 255
+    seen = []
+
+    class Fields(torch.nn.Module):
+        def forward_raw(self, x):
+            assert not torch.is_grad_enabled()
+            seen.extend(x)
+            # Give each patch a distinct constant response, including the final partial batch.
+            seg = torch.arange(len(seen) - len(x), len(seen)).float()[:, None, None, None] / 2
+            seg = seg.expand(-1, 1, 8, 8)
+            return {"seg": seg, "crossfield": (2 * seg - 1).expand(-1, 4, -1, -1)}
+
+        def postprocess(self, raw, batch):
+            assert len(seen) == 3
+            assert raw["seg"].shape == (1, 1, 8, 16)
+            return [raw]
+
+    pipeline = GeoInferencePipeline(Fields(), tile_size=8, overlap=4, batch_size=2, device="cpu")
+    fused = eval_paper.ffl_scene(pipeline, rgb)
+    x = np.arange(16)
+    expected = (x - x.mean()) / x.std()
+    for i, patch in enumerate(seen):
+        np.testing.assert_allclose(patch[0, 0], expected[4 * i : 4 * i + 8], atol=1e-6)
+        assert torch.count_nonzero(patch[1:]) == 0
+    # At row 3 the two EDT ramps are [4,3,2,1] and [1,2,3,4].
+    np.testing.assert_allclose(fused["seg"][0, 0, 3, 4:8], [0.1, 0.2, 0.3, 0.4])
+    assert fused["seg"][0, 0, 0, 4] == 0.25
+    assert fused["seg"][0, 0, -1, -1] == 1
+    torch.testing.assert_close(fused["crossfield"], (2 * fused["seg"] - 1).expand(-1, 4, -1, -1))
+
+
+def test_ffl_inria_overall_pixel_metrics(tmp_path, monkeypatch):
+    # Two scenes with different foreground areas. Score the rasterized polygons
+    # against the masks, without averaging per-scene ratios or limiting detections.
+    root = tmp_path / "inria/train"
+    polys = [box(2 * x, 2 * y, 2 * x + 1, 2 * y + 1) for x in range(11) for y in range(10)]
+    for i in [1, 2]:
+        _image(root / f"images/austin{i}.tif", 32)
+        gt = np.zeros((32, 32), np.uint8)
+        if i == 1:
+            gt[0:20:2, 0:22:2] = 255
+        else:
+            gt[:10, :5] = 255
+        (root / "gt").mkdir(exist_ok=True)
+        assert cv2.imwrite(str(root / f"gt/austin{i}.tif"), gt)
+
+    calls = []
+
+    def fake_scene(pipeline, rgb):
+        assert (pipeline.tile_size, pipeline.overlap) == (1024, 200)
+        assert pipeline.model.polygonize_method == "simple"
+        calls.append(1)
+        return VectorCollection(
+            [PolygonFeature(p) for p in polys] if len(calls) == 1 else [], eval_paper.GeoMeta(32, 32)
+        )
+
+    def load(paper, params, paths):
+        return eval_paper.FFLVectorizer(backbone="unet_small", polygonize_method=params["polygonize_method"])
+
+    monkeypatch.setattr(eval_paper, "load_model", load)
+    monkeypatch.setattr(eval_paper, "ffl_scene", fake_scene)
+    output = tmp_path / "metrics.json"
+    eval_paper.main(
+        [
+            "--paper",
+            "ffl",
+            "--dataset",
+            "inria",
+            "--data-root",
+            str(tmp_path),
+            "--checkpoint",
+            "fake",
+            "--polygonize-method",
+            "simple",
+            "--output-json",
+            str(output),
+        ]
+    )
+    metrics = json.loads(output.read_text())["metrics"]
+    assert metrics["overall_pixel_IoU"] == pytest.approx(100 * 110 / 160)
+    assert metrics["overall_pixel_F1"] == pytest.approx(100 * 220 / 270)
+    assert metrics["overall_pixel_Acc"] == pytest.approx(100 * (1 - 50 / 2048))
+
+
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_sam_road_scene_crosses_seam_and_pools_edges(batch_size):
+    class Road(torch.nn.Module):
+        node_threshold = road_threshold = 0.6
+        nms_radius, road_nms_radius = 1, 3
+        neighbor_radius, max_neighbors = 12, 2
+        edge_threshold, as_lines = 0.55, False
+
+        def __init__(self):
+            super().__init__()
+            self.encoded = self.queried = 0
+
+        def forward_raw(self, x):
+            assert not torch.is_grad_enabled()
+            self.encoded += len(x)
+            # One cached scalar per window, identifying left and right views.
+            logits = x[:, :1].clone()
+            # Only the left view sees this false peak in the overlap.
+            logits[x[:, 0, 12, 8] > 0, 0, 12, 23] = 20
+            return dict(keypoint_logits=logits, road_logits=x[:, 1:2], image_embed=x[:, 2:, :1, :1])
+
+        def bilinear_sampler(self, features, points):
+            assert self.encoded == 2  # Both windows were encoded before topology inference.
+            self.queried += len(points)
+            return features.flatten(2).transpose(1, 2).expand(-1, points.shape[1], -1)
+
+        def topo_net(self, points, features, pairs, valid):
+            assert points.min() >= 0 and points.max() <= 32
+            assert pairs.shape == (*valid.shape, 2)
+            assert valid.sum() == 4 * len(points)
+            # Distinct scores from opposite directions and overlapping views.
+            prob = features[:, :, :1] + torch.where(pairs[..., 0] < pairs[..., 1], 0.05, -0.05)
+            return None, prob.unsqueeze(-1)
+
+    image = np.full((32, 48, 3), -10, np.float32)
+    image[12, [8, 18, 38], 0] = 10
+    image[12, [19, 28], 1] = 10  # Suppress 19 in favor of the keypoint at 18.
+    image[:, :16, 2], image[:, 16:, 2] = 0.6, 0.9
+    model = Road()
+    pipeline = GeoInferencePipeline(
+        model, device="cpu", batch_size=batch_size, tile_size=32, overlap=16, normalize="scale"
+    )
+    graph = eval_paper.sam_road_scene(pipeline, image, patches_per_edge=2)[0]
+    assert model.queried == model.encoded == 2
+    edges = {tuple(sorted(graph.nodes[pair, 0])): score for pair, score in zip(graph.edges, graph.edge_scores)}
+    assert edges == pytest.approx({(8, 18): 0.6, (18, 28): 0.75, (28, 38): 0.9})
+    assert len(graph.nodes) == 4 and len(graph.edges) == 3
+
+
+def test_sam_road_release_sampling():
+    assert eval_paper.patch_origins(400, 400, 256, 2, 0) == [(0, 0), (0, 144), (144, 0), (144, 144)]
+    grid = eval_paper.patch_origins(2048, 2048, 512, 16, 64)
+    assert len(grid) == 256 and grid[0] == (64, 64) and grid[-1] == (1472, 1472)
+    assert grid[1] == (64, 158)
+    with pytest.raises(ValueError, match="cover"):
+        eval_paper.patch_origins(2048, 2048, 512, 2, 64)

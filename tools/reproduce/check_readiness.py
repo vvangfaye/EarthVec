@@ -67,7 +67,7 @@ def _roads(root, name, split):
     return ds
 
 
-def scenes(root, name, split, limit=None):
+def scenes(root, name, split, limit=None, *, small=False):
     """Use the same scene list for preflight and evaluation, preserving COCO IDs."""
     base = root / split
     if name == "cityscale" or name.startswith("spacenet"):
@@ -80,7 +80,8 @@ def scenes(root, name, split, limit=None):
         result = [Scene(p, i + 1, ds._labels(i)) for i, p in enumerate(ds.image_paths[:limit])]
     else:
         crowd = name == "crowdai"
-        ann = base / ("annotation.json" if crowd else "coco_label_with_inter.json")
+        crowd_file = "annotation-small.json" if small else "annotation.json"
+        ann = base / (crowd_file if crowd else "coco_label_with_inter.json")
         folder = base / ("images" if crowd else "img")
         result = []
         if crowd or ann.is_file():
@@ -141,6 +142,16 @@ def checkpoint_files(root, paper, dataset):
             for suffix in (".pth", ".pt", ".ckpt"):
                 if valid(stem.with_suffix(suffix)):
                     return [stem.with_suffix(suffix)]
+    if paper == "ffl" and dataset in ("crowdai", "inria"):
+        # The Inria UNet16 field-only release cannot predict building masks.
+        path = root / paper / f"ffl_{dataset}_uresnet101.tar"
+        if valid(path):
+            return [path]
+    if paper == "sam_road" and dataset in ("cityscale", "spacenet3_roads"):
+        name = "cityscale_vitb_512_e10.ckpt" if dataset == "cityscale" else "spacenet_vitb_256_e10.ckpt"
+        path = root / paper / name
+        if valid(path):
+            return [path]
     if paper == "hisup":
         filename = "crowdai_hrnet48_e100.pth" if dataset == "crowdai" else "inria_hrnet48_e5.pth"
         for p in (root / filename, root / paper / filename):
@@ -149,12 +160,12 @@ def checkpoint_files(root, paper, dataset):
     return []
 
 
-def inspect(data_root, weights_root):
+def inspect(data_root, weights_root, *, small=False):
     inventory = {}
     for key, spec in DATASETS.items():
         root = resolve_root(data_root, key)
         try:
-            count = len(scenes(root, key, spec.split)[0])
+            count = len(scenes(root, key, spec.split, small=small)[0])
             error = None
         except (OSError, ValueError, KeyError) as exc:
             count, error = 0, str(exc)
@@ -176,7 +187,7 @@ def inspect(data_root, weights_root):
                 dict(
                     paper=paper,
                     dataset=name,
-                    split=DATASETS[name].split,
+                    split="val-small" if small and name == "crowdai" else DATASETS[name].split,
                     config=bench.config,
                     data_root=str(root),
                     images=count,
@@ -209,9 +220,10 @@ def main(argv=None):
     )
     parser.add_argument("--output-json", type=Path)
     parser.add_argument("--output-md", type=Path)
+    parser.add_argument("--small", action="store_true", help="Check CrowdAI annotation-small.json")
     parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     args = parser.parse_args(argv)
-    rows = inspect(args.data_root, args.weights_root)
+    rows = inspect(args.data_root, args.weights_root, small=args.small)
     table = markdown(rows)
     payload = json.dumps(rows, indent=2, ensure_ascii=False)
     if args.output_json:

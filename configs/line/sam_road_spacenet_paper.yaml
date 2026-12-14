@@ -13,5 +13,7 @@ train:
   epochs: 30
   batch_size: 64
 infer:
+  patches_per_edge: 2  # Use --patches-per-edge 16 for the denser upstream grid.
+  sample_margin: 0
   tile_size: 256
   overlap: 0

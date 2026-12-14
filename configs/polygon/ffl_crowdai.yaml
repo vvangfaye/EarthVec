@@ -45,8 +45,7 @@ data:
     - {type: random_flip}
     - {type: random_rotate90}
     - {type: color_jitter}
-  val_transforms:
-    - {type: resize, height: 512, width: 512}
+  val_transforms: []  # Native 300 px chips, standardized per image in eval_paper.
 
 encoder:
   type: ffl
@@ -68,6 +67,6 @@ train:
   num_workers: 4
 
 infer:
-  tile_size: 512
-  overlap: 128
+  tile_size: 300
+  overlap: 0
   batch_size: 4
