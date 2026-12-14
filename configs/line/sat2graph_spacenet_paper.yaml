@@ -1,4 +1,4 @@
 _base_: sat2graph_cityscale_paper.yaml
 data:
-  train: {type: spacenet3_roads, root: data/spacenet3, split: train}
-  val: {type: spacenet3_roads, root: data/spacenet3, split: val}
+  train: {type: spacenet3_roads, root: data/spacenet_1m, split: train, samples_per_epoch: null}
+  val: {type: spacenet3_roads, root: data/spacenet_1m, split: val}

@@ -20,7 +20,6 @@ if __package__ in (None, ""):
 
 from earthvec.datasets import build_dataset
 from earthvec.datasets.base import list_images, match_label
-from earthvec.datasets.line.base import LineVectorDataset
 from tools.reproduce.paper_registry import DATASETS, HOLI, PAPERS, resolve_root
 
 
@@ -32,35 +31,14 @@ class Scene:
     annotations: list | None = None
 
 
-def _manifest(root, split):
-    data = json.loads((root / "data_split.json").read_text())
-    for key in ("val", "valid", "validation") if split == "val" else (split,):
-        if data.get(key):
-            return data[key]
-    raise ValueError(f"No {split} entries in {root}/data_split.json")
-
-
 def _roads(root, name, split):
     """Keep raw train-only archives out of evaluation. No random resplit."""
-    if (root / split).is_dir():
-        ds = build_dataset(dict(type=name, root=str(root), split=split, tile_size=None))
-    elif name == "spacenet3_roads" and (root / "RGB_1.0_meter").is_dir():
-        base = root / "RGB_1.0_meter"
-        pairs = []
-        for key in _manifest(root, split):
-            rgb, graph = base / f"{key}__rgb.png", base / f"{key}__gt_graph.p"
-            if not (rgb.is_file() and graph.is_file()):
-                raise FileNotFoundError(f"Incomplete 1 m SpaceNet chip {key}")
-            pairs.append((str(rgb), str(graph)))
-        ds = LineVectorDataset(items=pairs, swap_pickle_xy=True, cache_labels=False)
-    elif name == "cityscale":
-        ids = _manifest(root, split)
-        ds = build_dataset(dict(type=name, root=str(root), split=split, tile_size=None))
-        if {ds._region_id(p) for p in ds.image_paths} != set(map(str, ids)):
-            raise ValueError("CityScale images disagree with the split manifest")
-    else:
+    has_manifest = (root / "data_split.json").is_file() and (
+        name == "cityscale" or (name == "spacenet3_roads" and (root / "RGB_1.0_meter").is_dir())
+    )
+    if not (root / split).is_dir() and not has_manifest:
         raise FileNotFoundError(f"Missing labeled {split} split under {root}")
-    ds.cache_labels = False
+    ds = build_dataset(dict(type=name, root=str(root), split=split, tile_size=None, cache_labels=False))
     for i, path in enumerate(ds.image_paths):
         if ds._raw_label(i) is None:
             raise FileNotFoundError(f"No graph for {path}")

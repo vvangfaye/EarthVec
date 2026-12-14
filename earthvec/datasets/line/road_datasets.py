@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import warnings
+from pathlib import Path
 from typing import Any, List, Optional, Sequence, Tuple
 
 from earthvec.core.registry import DATASETS
@@ -52,6 +53,31 @@ def _default_crop_mode(split: Optional[str], kwargs: dict) -> None:
         kwargs["crop_mode"] = "random" if (split in (None, "", "train")) else "grid"
 
 
+def _split_ids(path: Path, split: str) -> list:
+    splits = json.loads(path.read_text(encoding="utf-8"))
+    keys = ("val", "valid", "validation") if split == "val" else (split,)
+    for key in keys:
+        if splits.get(key):
+            return splits[key]
+    raise ValueError(f"No {split} entries in {path}")
+
+
+def _spacenet_1m_pairs(root: Path, split: str) -> list[tuple[str, str]]:
+    base = root / "RGB_1.0_meter"
+
+    def find(key, suffixes):
+        for suffix in suffixes:
+            path = base / f"{key}{suffix}"
+            if path.is_file():
+                return str(path)
+        raise FileNotFoundError(f"Incomplete 1 m SpaceNet chip {key} in {base}: expected one of {suffixes}")
+
+    return [
+        (find(key, ("__rgb.png", "_rgb.png")), find(key, ("__gt_graph.p", "__gt_graph_dense.p")))
+        for key in _split_ids(root / "data_split.json", split)
+    ]
+
+
 @DATASETS.register("spacenet3_roads")
 class SpaceNet3RoadsDataset(LineVectorDataset):
     """SpaceNet 3 Road Network Detection dataset (GeoTIFF + GeoJSON centrelines).
@@ -65,6 +91,8 @@ class SpaceNet3RoadsDataset(LineVectorDataset):
             geojson_roads/               # or geojson/ | geojson_roads_speed/ | labels/
               spacenetroads_AOI_2_Vegas_img1.geojson (or <stem>.geojson)
 
+    The 1 m benchmark uses root/{data_split.json,RGB_1.0_meter/} and bottom-origin
+    (row, col) graph pickles. Both training and evaluation use (col, height - row).
     AWS splits may contain AOI_* folders. Filter with aois=["AOI_2_Vegas", "Paris"].
     Supports both official SpaceNet 3 filename prefixes (``RGB-PanSharpen_<id>.tif`` paired
     with ``spacenetroads_<id>.geojson`` / ``geojson_roads_<id>.geojson``) and matching stems.
@@ -81,6 +109,11 @@ class SpaceNet3RoadsDataset(LineVectorDataset):
         **kwargs: Any,
     ) -> None:
         base = self._split_root(root, split)
+        if not image_dir and not label_dir and (Path(base) / "RGB_1.0_meter").is_dir():
+            _default_crop_mode(split, kwargs)
+            kwargs.update(label_type="pickle", swap_pickle_xy=True, pickle_bottom_origin=True)
+            super().__init__(items=_spacenet_1m_pairs(Path(base), split), tile_size=tile_size, **kwargs)
+            return
         pairs = []
         for images, labels in chip_directories(
             base, aois, [image_dir] if image_dir else self.image_dirs,
@@ -245,12 +278,10 @@ class CityScaleDataset(LineVectorDataset):
         # Apply official data_split.json when no per-split folder exists
         split_file = os.path.join(root, "data_split.json")
         if not has_split_dir and split and os.path.isfile(split_file):
-            with open(split_file, "r", encoding="utf-8") as f:
-                splits = json.load(f)
-            key = "valid" if split == "val" and "valid" in splits else split
-            if key in splits:
-                allowed = {str(x) for x in splits[key]}
-                images = [p for p in images if self._region_id(p) in allowed]
+            allowed = set(map(str, _split_ids(Path(split_file), split)))
+            images = [p for p in images if self._region_id(p) in allowed]
+            if {self._region_id(p) for p in images} != allowed:
+                raise ValueError(f"CityScale images disagree with the {split} split in {split_file}")
 
         pairs: List[Tuple[str, Optional[str]]] = [
             (img, self._match_cityscale_graph(img, lab_root)) for img in images

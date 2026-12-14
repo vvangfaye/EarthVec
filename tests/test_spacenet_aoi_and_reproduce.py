@@ -315,6 +315,47 @@ def test_crowd_cli(tmp_path):
     assert {r["status"] for r in rows if r["dataset"] == "crowdai"} == {"missing_checkpoint", "needs_training"}
 
 
+def test_spacenet_1m_training_and_eval_use_the_same_top_origin(tmp_path, monkeypatch):
+    base = tmp_path / "RGB_1.0_meter"
+    _write(tmp_path / "data_split.json", dict(train=["a"], validation=["b"], test=["c"]))
+    for key in "abc":
+        _image(base / (key + ("_rgb.png" if key == "b" else "__rgb.png")))
+        suffix = "__gt_graph_dense.p" if key == "b" else "__gt_graph.p"
+        (base / (key + suffix)).write_bytes(pickle.dumps({(54, 7): [(54, 22)]}))
+    # The sparse file wins if both are present.
+    (base / "a__gt_graph_dense.p").write_bytes(pickle.dumps({(10, 7): [(10, 22)]}))
+    expected = [[7, 10], [22, 10]]
+    for split, key in zip(("train", "val", "test"), "abc"):
+        dataset = build_dataset(
+            dict(type="spacenet3_roads", root=str(tmp_path), split=split, tile_size=32, crop_mode="grid"),
+            target_encoder=dict(type="sat2graph", gte_mode="official_19ch", target_stride=1),
+        )
+        assert len(dataset.image_paths) == 1 and Path(dataset.image_paths[0]).name.startswith(key)
+        for _ in range(2):
+            np.testing.assert_equal(dataset._full_vectors(0)[0].nodes, expected)
+        # Flip in the 64 px parent image before clipping to the top-left 32 px window.
+        gte = dataset[0]["gte"]
+        assert gte.shape == (19, 32, 32) and gte[0, 10, 7] == 1 and gte[0, 10, 22] == 1
+
+    seen = []
+    original = eval_paper.LineMetrics.update
+
+    def capture(self, pred, gt):
+        seen.append(gt[0].nodes)
+        return original(self, pred, gt)
+
+    monkeypatch.setattr(eval_paper.LineMetrics, "update", capture)
+    cfg = dict(type="sat2graph", backbone=dict(type="dla_sat2graph", base_channels=2),
+               gte_mode="official_19ch", vertex_threshold=1.0)
+    path = tmp_path / "road.pt"
+    torch.save({"model": build_model(cfg).state_dict()}, path)
+    _run(tmp_path, cfg, "spacenet3_roads", ["--checkpoint", str(path)])
+    np.testing.assert_equal(seen, [expected])
+    (base / "b__gt_graph_dense.p").unlink()
+    with pytest.raises(FileNotFoundError, match="Incomplete"):
+        check_readiness.scenes(tmp_path, "spacenet3_roads", "val")
+
+
 def test_spacenet_manifest_vs_raw_train(tmp_path):
     _chip(tmp_path, "AOI_3_Paris", "SN3_roads", "roads")
     with pytest.raises(FileNotFoundError):

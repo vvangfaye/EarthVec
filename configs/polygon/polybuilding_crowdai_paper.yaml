@@ -1,9 +1,9 @@
-# Phase 1: override model.training_phase=1 and train.epochs=100.
-# Phase 2: initialize from the first run with --weights and restart the schedule.
+# Train for 100 boundary epochs and 50 corner-refinement epochs in one run.
 _base_: polybuilding_crowdai.yaml
 model:
   architecture: deformable
   backbone: resnet50
+  pretrained: true
   hidden_dim: 256
   num_queries: 300
   num_vertices: 96
@@ -14,7 +14,7 @@ model:
   dim_feedforward: 1024
   aux_loss: true
   corner_nms: true
-  training_phase: 2
+  training_phase: 1
   loss_weights: {class: 2.0, bbox: 5.0, giou: 2.0, coords: 5.0, corner: 1.0}
 data:
   transforms:
@@ -28,7 +28,11 @@ encoder:
   num_vertices: 96
   uniform_sampling: true
 train:
-  epochs: 50
+  epochs: 150
+  phase1_epochs: 100
+  grad_clip: 0.1
+  save_best: true
+  checkpoint_ext: .pt
   lr: 2.0e-4
   scheduler: step
   step_size: 40

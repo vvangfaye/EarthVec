@@ -227,6 +227,43 @@ def test_yaml_config_registry_and_build():
 DEFORM = dict(SMALL, architecture="deformable", num_decoder_layers=2, num_sampling_points=2)
 
 
+@pytest.mark.parametrize("parts", [[[], []], [[SQUARE, L_SHAPE], []]])
+def test_deformable_cpu_autocast_empty_and_ragged_targets(parts):
+    from earthvec.models.polygon.polybuilding.matcher import batch_targets
+
+    model = build_model(DEFORM)
+    batch = _batch(parts)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        out = model(batch)
+        losses = model.compute_loss(out, batch)
+    assert out["poly_coords"].dtype == torch.bfloat16
+    targets = batch_targets(batch, out)
+    assert all(t["poly_coords"].dtype == torch.float32 for t in targets)
+    assert all(torch.isfinite(v) for v in losses.values())
+    for name in ("loss_bbox", "loss_giou"):
+        assert (losses[name].item() > 0) == bool(parts[0])
+    losses["loss"].backward()
+    assert all(p.grad is None or torch.isfinite(p.grad).all() for p in model.parameters())
+
+
+def test_training_phase_and_step_lr_resume_at_boundary(tmp_path):
+    from earthvec.engine.trainer import Trainer
+
+    batch = _batch([[SQUARE]])
+    samples = [{k: v[0] for k, v in batch.items()}]
+    options = dict(device="cpu", work_dir=str(tmp_path), num_workers=0, batch_size=1, optimizer="sgd",
+                   lr=1e-5, scheduler="step", step_size=1, phase1_epochs=1, checkpoint_ext=".pt", save_best=False)
+    first = Trainer(build_model(DEFORM), samples, epochs=1, **options)
+    assert first.fit()["training_phase"] == 1
+    assert first.optimizer.param_groups[0]["lr"] == pytest.approx(options["lr"])
+    assert not (tmp_path / "best.pt").exists()
+    resumed = Trainer(build_model(dict(DEFORM, training_phase=1)), samples, epochs=2,
+                      resume=str(tmp_path / "last.pt"), **options)
+    record = resumed.fit()
+    assert resumed.raw_model.training_phase == record["training_phase"] == 2
+    assert resumed.global_step == 2 and resumed.best == record["train_loss"]
+
+
 def test_deformable_pixel_centers_and_joint_level_normalization():
     from earthvec.models.polygon.polybuilding import MultiScaleDeformableAttention
 
@@ -342,7 +379,8 @@ def test_deformable_opset17_dynamic_onnx(tmp_path):
 @pytest.mark.parametrize("dataset", ["crowdai", "inria"])
 def test_polybuilding_paper_config(dataset):
     cfg = load_config(str(Path(__file__).resolve().parents[1] / f"configs/polygon/polybuilding_{dataset}_paper.yaml"))
-    model = build_model(cfg.model.to_dict())
+    assert cfg.model.pretrained and cfg.train.phase1_epochs == 100 and cfg.train.epochs == 150
+    model = build_model(dict(cfg.model.to_dict(), pretrained=False))
     assert model.architecture == "deformable"
     assert model.num_queries == 300 and model.num_vertices == build_encoder(cfg.encoder.to_dict()).num_vertices == 96
     assert len(model.transformer.encoder) == len(model.transformer.decoder) == 6

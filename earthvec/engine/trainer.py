@@ -29,7 +29,6 @@ def set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
 
 
 def _move(batch: Dict[str, Any], device: torch.device) -> Dict[str, Any]:
@@ -55,7 +54,13 @@ class Trainer:
         :func:`earthvec.metrics.evaluator.evaluate_model`); its results are logged and can be
         monitored for checkpoint selection.
     monitor, monitor_mode:
-        Metric used to select ``best.pth`` (``"val_loss"`` by default; ``"min"``/``"max"``).
+        Metric used to select the best checkpoint (default ``val_loss``, minimized).
+    phase1_epochs:
+        For two-phase models, switch supervision after this many epochs. Zero
+        leaves the model's configured phase unchanged.
+    save_best, checkpoint_ext:
+        Save the best weights alongside periodic last checkpoints. The default
+        extension is ``.pth``. Paper training configs select ``.pt``.
     """
 
     def __init__(
@@ -93,6 +98,9 @@ class Trainer:
         config: Optional[Dict[str, Any]] = None,
         max_steps_per_epoch: Optional[int] = None,
         sync_bn: bool = True,
+        phase1_epochs: int = 0,
+        save_best: bool = True,
+        checkpoint_ext: str = ".pth",
     ) -> None:
         self.world_size, self.rank, self.local_rank = _dist_info()
         self.distributed = self.world_size > 1
@@ -120,6 +128,15 @@ class Trainer:
 
         self.work_dir = work_dir
         self.epochs = int(epochs)
+        if not isinstance(phase1_epochs, int) or phase1_epochs < 0:
+            raise ValueError("phase1_epochs must be a nonnegative integer")
+        if phase1_epochs and not hasattr(self.raw_model, "set_training_phase"):
+            raise ValueError("phase1_epochs requires a model with set_training_phase")
+        self.phase1_epochs = phase1_epochs
+        if checkpoint_ext not in (".pt", ".pth"):
+            raise ValueError("checkpoint_ext must be .pt or .pth")
+        self.checkpoint_ext = checkpoint_ext
+        self.save_best = save_best
         self.amp = bool(amp) and self.device.type == "cuda"
         self.grad_clip = grad_clip
         self.accumulate_steps = max(1, int(accumulate_steps))
@@ -165,7 +182,7 @@ class Trainer:
             scheduler, steps_per_epoch, warmup_epochs, min_lr_ratio, step_size, gamma
         )
         self.scaler = (
-            torch.amp.GradScaler("cuda", enabled=self.amp)
+            torch.amp.GradScaler(self.device.type, enabled=self.amp)
             if hasattr(torch.amp, "GradScaler")
             else torch.cuda.amp.GradScaler(enabled=self.amp)
         )
@@ -221,7 +238,11 @@ class Trainer:
         elif name == "step":
 
             def f(step: int) -> float:
-                return gamma ** ((step // steps_per_epoch) // step_size)
+                # Restart the step schedule when switching to corner refinement.
+                epoch = step // steps_per_epoch
+                if epoch >= self.phase1_epochs:
+                    epoch -= self.phase1_epochs
+                return gamma ** (epoch // step_size)
 
         else:
             raise ValueError(f"Unknown scheduler {name!r}")
@@ -234,6 +255,12 @@ class Trainer:
         record: Dict[str, Any] = {}
         for epoch in range(self.epoch, self.epochs):
             self.epoch = epoch
+            if self.phase1_epochs:
+                phase = 1 if epoch < self.phase1_epochs else 2
+                self.raw_model.set_training_phase(phase)
+                if epoch == self.phase1_epochs:
+                    # The corner targets change, so phase 1 losses cannot select a phase 2 checkpoint.
+                    self.best, self.bad_epochs = None, 0
             if hasattr(self.raw_model, "set_epoch"):
                 self.raw_model.set_epoch(epoch)
             if self.train_sampler is not None:
@@ -241,6 +268,8 @@ class Trainer:
             t0 = time.time()
             train_stats = self.train_one_epoch()
             record = {"epoch": epoch + 1, "time": round(time.time() - t0, 2), **{f"train_{k}": v for k, v in train_stats.items()}}
+            if self.phase1_epochs:
+                record["training_phase"] = phase
             record["lr"] = self.optimizer.param_groups[0]["lr"]
             if self.val_loader is not None and (epoch + 1) % self.val_interval == 0:
                 record.update(self.validate())
@@ -299,7 +328,7 @@ class Trainer:
     def _optimizer_step(self) -> None:
         if self.grad_clip:
             self.scaler.unscale_(self.optimizer)
-            torch.nn.utils.clip_grad_norm_(self.raw_model.parameters(), self.grad_clip)
+            torch.nn.utils.clip_grad_norm_(self.raw_model.parameters(), self.grad_clip, error_if_nonfinite=not self.amp)
         self.scaler.step(self.optimizer)
         self.scaler.update()
         self.optimizer.zero_grad(set_to_none=True)
@@ -355,11 +384,12 @@ class Trainer:
             if improved:
                 self.best = float(value)
                 self.bad_epochs = 0
-                self.save(os.path.join(self.work_dir, "best.pth"))
+                if self.save_best:
+                    self.save(os.path.join(self.work_dir, "best" + self.checkpoint_ext))
             else:
                 self.bad_epochs += 1
         if (self.epoch + 1) % self.save_interval == 0:
-            self.save(os.path.join(self.work_dir, "last.pth"))
+            self.save(os.path.join(self.work_dir, "last" + self.checkpoint_ext))
         return bool(self.patience and self.bad_epochs >= self.patience)
 
     def save(self, path: str) -> None:

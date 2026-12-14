@@ -168,7 +168,7 @@ hisup = HiSupVectorizer(backbone="hrnet48").load_checkpoint("crowdai_hrnet48_e10
 | Polygon | `polybuilding` | PolyBuilding (ISPRS'23) · DETR polygon queries + cyclic Hungarian matching | `resnet*`, shared | [`crowdai`](configs/polygon/polybuilding_crowdai.yaml) |
 | Polygon | `seg_polygon` | Built-in · U-Net segmentation + optional orthogonal regularization | Any registered | — |
 | Line / Graph | `sat2graph` | Sat2Graph (ECCV'20) · Dense Graph Tensor Encoding (GTE) | `resnet*`, shared | [`cityscale`](configs/line/sat2graph_cityscale.yaml) |
-| Line / Graph | `sam_road` | SAM-Road (CVPR'24) · Dual mask decoder + TopoNet neighbor Transformer | `resnet*`, `swin_t`, `vit_tiny/base` | [`cityscale`](configs/line/sam_road_cityscale.yaml) |
+| Line / Graph | `sam_road` | SAM-Road (CVPRW'24) · Dual mask decoder + TopoNet neighbor Transformer | `resnet*`, `swin_t`, `vit_tiny/base` | [`cityscale`](configs/line/sam_road_cityscale.yaml) |
 | Line / Graph | `centerline_vec` | Built-in · Centerline + orientation $(\cos 2\theta, \sin 2\theta)$ + gap bridging | `resnet34`, `hrnet*` | [`spacenet3`](configs/line/centerline_spacenet.yaml) |
 | Line / Graph | `graph_vec` | Built-in · Keypoint detector + pairwise edge adjacency classifier | `resnet34`, `swin*` | [`cityscale`](configs/line/graphvec_cityscale.yaml) |
 
@@ -198,6 +198,26 @@ python tools/reproduce/eval_paper.py --paper holitracer --dataset whu_building -
 ```
 
 On large Linux hosts with fragmented memory, try `export NUMPY_MADVISE_HUGEPAGE=0` before starting Python if transparent huge pages cause latency spikes with NumPy 2.x.
+
+#### Full benchmarks with official weights
+
+Measured on 2026-12-14. CrowdAI `val` covers **60,317 images and 515,364 buildings**. The last column lists published scores in the same metric order.
+
+| Method | Full split | Metrics (%) | Measured | Paper |
+| :--- | :--- | :--- | :--- | :--- |
+| HiSup (ISPRS 2023) | CrowdAI `val` | AP / AP50 / AP75 | 79.25 / 91.44 / 85.03 | 79.4 / 92.7 / 85.3 |
+| HiSup | Inria `val` · 25 scenes | Pixel IoU / Acc | 79.43 / 96.89 | — |
+| PolyWorld (CVPR 2022) | CrowdAI `val` · batch BN, B=6 | AP / AP50 / AP75 | 66.27 / 88.94 / 73.35 | 63.3 / 88.6 / 70.5 |
+| FFL (CVPR 2021) | CrowdAI `val` · `simple` | AP / AP50 / AP75 | 61.61 / 87.16 / 71.25 | 61.3 / — / — |
+| FFL | Inria `val` · 25 scenes | Polygon IoU / Acc | 76.63 / 96.18 | — |
+| SAM-Road (CVPRW 2024) | CityScale `test` · 27 scenes | APLS (Go) / TOPO-F1 / Buffer-F1 | 65.19 / 80.20 / 82.40 | 68.37 / — / — |
+| SAM-Road | SpaceNet 1 m `test` · 382 scenes | APLS (Go) / TOPO-F1 / Buffer-F1 | 68.65 / 80.71 / 81.16 | 71.64 / 81.14 / — |
+
+**SAM-Road** used two-pass `sam_road_scene()` with `--patches-per-edge 16` on both splits. The table uses the Go convention for APLS. EarthVec's harmonic aggregation gave **61.26%** on CityScale and **61.65%** on SpaceNet for the same predictions.
+
+**Separate CrowdAI samples** · On `val-small` (1,820 images), HiSup scored PoLiS 0.697 px, CIoU 88.29% and N-ratio 1.023. PolyWorld scored PoLiS 0.929 px, CIoU 86.78% and MTA 30.85°. On a 200-image sample, FFL `acm` scored AP 61.72%, CIoU 72.22% and MTA 33.30°.
+
+**Training required** · Sat2Graph and PolyBuilding have no public official PyTorch checkpoints. The paper configs train Sat2Graph from scratch and initialize PolyBuilding with an ImageNet-pretrained ResNet-50. PolyBuilding switches automatically from 100 boundary epochs to 50 corner-refinement epochs. Both methods save `best.pt` and `last.pt` for `eval_paper.py --checkpoint`.
 
 ---
 

@@ -24,8 +24,9 @@ def batch_targets(batch: dict, outputs: dict[str, Tensor]) -> list[dict[str, Ten
     reference = outputs["poly_coords"]
     targets = []
     for index in range(reference.shape[0]):
-        coords = batch["poly_coords"][index].to(reference)
-        corners = batch["corner_targets"][index].to(reference)
+        # Keep matching and box targets in FP32 even when predictions are autocast.
+        coords = batch["poly_coords"][index].to(device=reference.device, dtype=torch.float32)
+        corners = batch["corner_targets"][index].to(device=reference.device, dtype=torch.float32)
         valid = batch["poly_valid"][index].to(device=reference.device, dtype=torch.bool)
         vertex_valid = batch["vertex_valid"][index].to(device=reference.device, dtype=torch.bool)
         targets.append({"poly_coords": coords, "corner_targets": corners,
@@ -78,7 +79,7 @@ class PolygonHungarianMatcher(nn.Module):
                 empty = torch.empty(0, device=coords.device, dtype=torch.long)
                 assignments.append((empty, empty, empty))
                 continue
-            expected = target["poly_coords"].to(coords)[indices]
+            expected = target["poly_coords"].to(device=coords.device, dtype=torch.float32)[indices]
             valid = target["vertex_valid"].to(device=coords.device, dtype=torch.bool)[indices]
             foreground = outputs["class_logits"][index].float().softmax(-1)[:, 1]
             if self.focal:

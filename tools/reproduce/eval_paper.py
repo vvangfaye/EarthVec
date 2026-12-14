@@ -500,9 +500,6 @@ def evaluate(args):
         meta = pred.meta
         if roads:
             gt = roads._full_vectors(i)
-            if Path(scene.path).parent.name == "RGB_1.0_meter":
-                # htcr SpaceNet graphs are stored in bottom-origin (row, column).
-                gt = gt.map_coords(lambda xy: np.stack([xy[:, 0], meta.height - xy[:, 1]], axis=1))
             evaluator.update(pred, gt)
             continue
         # Reports and saved predictions use one foreground ID for all single-class benchmarks.

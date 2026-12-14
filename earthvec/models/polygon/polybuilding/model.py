@@ -92,6 +92,16 @@ class PolyBuildingVectorizer(BasePolygonVectorizer):
         self.min_area = float(min_area)
         self.category_id = int(category_id)
 
+    @property
+    def training_phase(self) -> int:
+        return self.criterion.training_phase
+
+    def set_training_phase(self, phase: int) -> None:
+        """Switch from dense boundary supervision to actual corner targets."""
+        if phase not in (1, 2):
+            raise ValueError("training_phase must be 1 or 2")
+        self.criterion.training_phase = phase
+
     def _predict(self, queries):
         result = {
             "class_logits": self.class_head(queries),

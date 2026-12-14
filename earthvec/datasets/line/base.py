@@ -397,6 +397,7 @@ class LineVectorDataset(Dataset, _SampleFinalizer):
         transforms: Any = None,
         target_encoder: Any = None,
         normalize: Union[str, Dict[str, Any], None] = "imagenet",
+        pickle_bottom_origin: bool = False,
     ) -> None:
         self._init_finalizer(transforms, target_encoder, normalize)
         resolved_mode = mode if mode is not None else crop_mode
@@ -413,6 +414,7 @@ class LineVectorDataset(Dataset, _SampleFinalizer):
         self.category_field = category_field
         self.category_id = int(category_id)
         self.swap_pickle_xy = bool(swap_pickle_xy)
+        self.pickle_bottom_origin = bool(pickle_bottom_origin)
         self.mask_threshold = float(mask_threshold)
         self.mask_prune_length = float(mask_prune_length)
         self.mask_simplify_tolerance = float(mask_simplify_tolerance)
@@ -504,6 +506,10 @@ class LineVectorDataset(Dataset, _SampleFinalizer):
             mask_simplify_tolerance=self.mask_simplify_tolerance,
             as_lines=self.as_lines,
         )
+        if self.pickle_bottom_origin:
+            # Convert once in full-image coordinates, before caching, clipping or augmentation.
+            height = self.metas[img_idx].height
+            vc = vc.map_coords(lambda xy: np.column_stack((xy[:, 0], height - xy[:, 1])))
         if self.cache_labels:
             self._label_cache[img_idx] = vc
         return vc

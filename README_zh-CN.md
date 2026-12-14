@@ -168,7 +168,7 @@ hisup = HiSupVectorizer(backbone="hrnet48").load_checkpoint("crowdai_hrnet48_e10
 | 多边形 | `polybuilding` | PolyBuilding (ISPRS'23) · DETR 多边形查询 + 循环匈牙利匹配 | `resnet*`, 共享骨干 | [`crowdai`](configs/polygon/polybuilding_crowdai.yaml) |
 | 多边形 | `seg_polygon` | 内置基线 · U-Net 分割 + 可选建筑直角规则化 | 任意已注册骨干 | — |
 | 线 / 路网 | `sat2graph` | Sat2Graph (ECCV'20) · 稠密图张量编码 (GTE) | `resnet*`, 共享骨干 | [`cityscale`](configs/line/sat2graph_cityscale.yaml) |
-| 线 / 路网 | `sam_road` | SAM-Road (CVPR'24) · 双路掩膜解码 + TopoNet 邻域 Transformer | `resnet*`, `swin_t`, `vit_tiny/base` | [`cityscale`](configs/line/sam_road_cityscale.yaml) |
+| 线 / 路网 | `sam_road` | SAM-Road (CVPRW'24) · 双路掩膜解码 + TopoNet 邻域 Transformer | `resnet*`, `swin_t`, `vit_tiny/base` | [`cityscale`](configs/line/sam_road_cityscale.yaml) |
 | 线 / 路网 | `centerline_vec` | 内置基线 · 中心线 + 方向场 $(\cos 2\theta, \sin 2\theta)$ + 断线桥接 | `resnet34`, `hrnet*` | [`spacenet3`](configs/line/centerline_spacenet.yaml) |
 | 线 / 路网 | `graph_vec` | 内置基线 · 关键节点检测 + 候选边邻接分类 | `resnet34`, `swin*` | [`cityscale`](configs/line/graphvec_cityscale.yaml) |
 
@@ -198,6 +198,26 @@ python tools/reproduce/eval_paper.py --paper holitracer --dataset whu_building -
 ```
 
 大内存 Linux 主机出现内存碎片、NumPy 2.x 因透明大页产生延迟抖动时，可在启动 Python 前执行 `export NUMPY_MADVISE_HUGEPAGE=0`。
+
+#### 官方权重真实全量基准实测
+
+实测日期为 2026-12-14。CrowdAI 完整 `val` 含 **60,317 张图、515,364 栋建筑**。末列按相同指标顺序列出论文对照值。
+
+| 方法 | 完整划分 | 指标 (%) | 实测 | 论文 |
+| :--- | :--- | :--- | :--- | :--- |
+| HiSup (ISPRS 2023) | CrowdAI `val` | AP / AP50 / AP75 | 79.25 / 91.44 / 85.03 | 79.4 / 92.7 / 85.3 |
+| HiSup | Inria `val` · 25 景 | 像素 IoU / Acc | 79.43 / 96.89 | — |
+| PolyWorld (CVPR 2022) | CrowdAI `val` · 批内 BN，B=6 | AP / AP50 / AP75 | 66.27 / 88.94 / 73.35 | 63.3 / 88.6 / 70.5 |
+| FFL (CVPR 2021) | CrowdAI `val` · `simple` | AP / AP50 / AP75 | 61.61 / 87.16 / 71.25 | 61.3 / — / — |
+| FFL | Inria `val` · 25 景 | 多边形 IoU / Acc | 76.63 / 96.18 | — |
+| SAM-Road (CVPRW 2024) | CityScale `test` · 27 景 | APLS (Go) / TOPO-F1 / Buffer-F1 | 65.19 / 80.20 / 82.40 | 68.37 / — / — |
+| SAM-Road | SpaceNet 1 m `test` · 382 景 | APLS (Go) / TOPO-F1 / Buffer-F1 | 68.65 / 80.71 / 81.16 | 71.64 / 81.14 / — |
+
+**SAM-Road** 在两个测试集上均采用 `sam_road_scene()` 两阶段全图推理，设置 `--patches-per-edge 16`。表中 APLS 采用 Go 口径。同一批预测按 EarthVec 调和平均口径计算，CityScale 为 **61.26%**，SpaceNet 为 **61.65%**。
+
+**CrowdAI 独立抽样** · 在 `val-small`（1,820 张图）上，HiSup 的 PoLiS 为 0.697 px、CIoU 为 88.29%、N-ratio 为 1.023，PolyWorld 的 PoLiS 为 0.929 px、CIoU 为 86.78%、MTA 为 30.85°。另取 200 张图评测 FFL `acm`，AP 为 61.72%、CIoU 为 72.22%、MTA 为 33.30°。
+
+**需自行训练** · Sat2Graph 和 PolyBuilding 均无公开的官方 PyTorch 权重。论文配置中，Sat2Graph 从头训练，PolyBuilding 使用 ImageNet 预训练的 ResNet-50，前 100 轮学习轮廓，随后自动切换到 50 轮角点精修。两者均保存 `best.pt` 和 `last.pt`，可直接传给 `eval_paper.py --checkpoint`。
 
 ---
 
