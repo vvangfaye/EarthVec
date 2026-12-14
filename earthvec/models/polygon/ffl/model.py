@@ -19,13 +19,13 @@ from earthvec.models.polygon._checkpoint import read_weights
 from .encoder import FFLEncoder
 from .heads import FFLHeads
 from .losses import FFLLoss
-from .official import PlainDecoder, ResNetDecoder, convert_weights
+from .official import PlainDecoder, ResNetDecoder, convert_weights, infer_seg_channels
 from .polygonize import FFLPolygonizer
 
 
 @MODELS.register("ffl")
 class FFLVectorizer(BasePolygonVectorizer):
-    """Frame Field Learning: U-Net features → seg (interior, edge[, vertex]) + frame field.
+    """Frame Field Learning: U-Net features → seg (interior[, edge[, vertex]]) + frame field.
 
     Args:
         backbone: backbone name / config (``"resnet50"`` default; ``"unet"`` gives the plain
@@ -33,7 +33,8 @@ class FFLVectorizer(BasePolygonVectorizer):
             :class:`~earthvec.models.necks.UNetDecoder`.
         pretrained: load ImageNet weights for the backbone when available.
         in_channels: number of input bands.
-        compute_vertex: also predict the vertex channel (official default: ``False``).
+        seg_channels: 1 for interior only or 2 for interior and edge (default).
+        compute_vertex: append a vertex channel to interior and edge predictions.
         compute_crossfield: predict the frame field (``False`` = plain seg baseline).
         decoder_channels: decoder widths (default: mirrored encoder for stride-1 backbones,
             ``(256, 128, 64, 32)`` otherwise).
@@ -75,8 +76,13 @@ class FFLVectorizer(BasePolygonVectorizer):
         encoder_params: Optional[Dict[str, Any]] = None,
         category_id: int = 1,
         official_decoder: bool = False,
+        seg_channels: int = 2,
     ) -> None:
         super().__init__()
+        if seg_channels not in (1, 2):
+            raise ValueError("seg_channels must be 1 (interior) or 2 (interior and edge)")
+        if compute_vertex and seg_channels == 1:
+            raise ValueError("compute_vertex requires seg_channels=2")
         self.in_channels = in_channels
         if isinstance(backbone, dict):
             cfg = dict(backbone)
@@ -105,7 +111,7 @@ class FFLVectorizer(BasePolygonVectorizer):
 
         self.compute_vertex = bool(compute_vertex)
         self.compute_crossfield = bool(compute_crossfield)
-        self.seg_channels = 3 if self.compute_vertex else 2
+        self.seg_channels = 3 if self.compute_vertex else seg_channels
         self.heads = FFLHeads(features, self.seg_channels, self.compute_crossfield)
         self.criterion = FFLLoss(
             self.seg_channels, self.compute_crossfield, loss_weights, seg_loss_params, normalize_losses, norm_batches
@@ -136,6 +142,8 @@ class FFLVectorizer(BasePolygonVectorizer):
     def from_official(cls, checkpoint_path, backbone=None, **kwargs):
         """Load a Lydorn UNet16 or UResNet101 checkpoint, inferring the variant by default."""
         state = convert_weights(read_weights(checkpoint_path))
+        if not kwargs.get("compute_vertex") and "seg_channels" not in kwargs:
+            kwargs["seg_channels"] = infer_seg_channels(state)
         if backbone is None:
             backbone = "unet16" if "backbone.inc.0.weight" in state else "uresnet101"
         if isinstance(backbone, str):
@@ -214,7 +222,9 @@ class FFLVectorizer(BasePolygonVectorizer):
         seg = outputs["seg"].detach().float().cpu().numpy()
         cf = outputs.get("crossfield")
         cf = None if cf is None else cf.detach().float().cpu().numpy()
-        n, _, h, w = seg.shape
+        n, channels, h, w = seg.shape
+        if channels == 1:
+            seg = seg[:, 0]  # Interior probabilities, without a synthetic edge map.
         metas = batch_metas(batch, n, h, w)
         results: List[VectorCollection] = []
         for i in range(n):

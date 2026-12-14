@@ -9,7 +9,7 @@ from torch import Tensor, nn
 
 
 class SegHead(nn.Module):
-    """``conv3x3 -> BN -> ELU -> conv1x1`` producing seg *logits* (interior, edge[, vertex])."""
+    """``conv3x3 -> BN -> ELU -> conv1x1`` producing seg *logits* (interior[, edge[, vertex]])."""
 
     def __init__(self, in_channels: int, num_classes: int = 2) -> None:
         super().__init__()
@@ -48,7 +48,7 @@ class CrossfieldHead(nn.Module):
 
 
 class FFLHeads(nn.Module):
-    """Joint heads: returns ``(seg_probs, crossfield)``; either may be ``None`` if disabled."""
+    """Joint heads sharing the segmentation width, including interior-only releases."""
 
     def __init__(self, in_channels: int, seg_channels: int = 2, compute_crossfield: bool = True) -> None:
         super().__init__()

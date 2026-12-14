@@ -321,7 +321,8 @@ def test_ffl_model_forward_loss_backward(backbone, size):
 
 
 @pytest.mark.parametrize("method", ["simple", "acm", "asm"])
-def test_ffl_model_postprocess_all_methods(method):
+@pytest.mark.parametrize("seg_channels", [1, 2])
+def test_ffl_model_postprocess_all_methods(method, seg_channels):
     extra = (
         {"steps": 40}
         if method == "acm"
@@ -336,14 +337,16 @@ def test_ffl_model_postprocess_all_methods(method):
             else {}
         )
     )
-    model = FFLVectorizer(backbone="unet_small", polygonize_method=method, polygonize_params=extra)
+    model = FFLVectorizer(
+        backbone="unet_small", polygonize_method=method, polygonize_params=extra, seg_channels=seg_channels
+    )
     model.eval()
 
     # Feed synthetic clean outputs through model.postprocess to verify VectorCollection output
     sq = box(14.0, 14.0, 50.0, 50.0)
     seg_np, cf_np = _synthetic_scene(sq, size=64)
     outputs = {
-        "seg": torch.from_numpy(seg_np[:2])[None].float(),
+        "seg": torch.from_numpy(seg_np[:seg_channels])[None].float(),
         "crossfield": torch.from_numpy(cf_np)[None].float(),
     }
     res = model.postprocess(outputs)
@@ -455,13 +458,14 @@ def test_static_norm_calibration_is_weighted_and_frozen():
 
 
 @pytest.mark.parametrize("variant", ["UNet16", "UResNet101"])
-def test_from_official_synthetic_strict_round_trip(tmp_path, variant):
+@pytest.mark.parametrize("channels", [1, 2])
+def test_from_official_synthetic_strict_round_trip(tmp_path, variant, channels):
     if variant == "UNet16":
         cfg = load_config(str(Path(__file__).resolve().parents[1] / "configs/polygon/ffl_inria_unet16.yaml"))
-        original = build_model(cfg.model.to_dict()).eval()
+        original = build_model(dict(cfg.model.to_dict(), seg_channels=channels)).eval()
         assert original.backbone.out_channels[0] == 16
     else:
-        original = FFLVectorizer(backbone="resnet101", official_decoder=True).eval()
+        original = FFLVectorizer(backbone="resnet101", official_decoder=True, seg_channels=channels).eval()
 
     state = {}
     for name, value in original.state_dict().items():
@@ -490,13 +494,43 @@ def test_from_official_synthetic_strict_round_trip(tmp_path, variant):
     else:
         path = tmp_path / "ffl.pth"
         torch.save({"state_dict": state}, path)
-        restored = FFLVectorizer.from_official(path)
+        if channels == 1:
+            from tools.reproduce.eval_paper import load_model
+
+            restored = load_model("ffl", cfg.model.to_dict(), [path])
+            with pytest.raises(RuntimeError, match="size mismatch"):
+                FFLVectorizer.from_official(path, seg_channels=2)
+        else:
+            restored = FFLVectorizer.from_official(path)
         state["module.seg_module.3.weight"] = torch.empty(3, 16, 1, 1)
         with pytest.raises(RuntimeError, match="size mismatch"):
             FFLVectorizer.from_official(state)
+    assert restored.seg_channels == channels
+    assert restored.heads.seg_head.block[3].out_channels == channels
+    width = restored.heads.seg_head.block[0].in_channels
+    assert restored.heads.crossfield_head.block[0].in_channels == width + channels
     image = torch.randn(1, 3, 64, 64)
     with torch.no_grad():
-        torch.testing.assert_close(original(image), restored(image))
+        pred = restored(image)
+        torch.testing.assert_close(original(image), pred)
+        assert pred["seg"].shape == (1, channels, 64, 64)
+        assert isinstance(restored.postprocess(pred)[0], VectorCollection)
+
+
+def test_interior_only_loss_and_channel_validation():
+    with pytest.raises(ValueError, match="seg_channels"):
+        FFLVectorizer(seg_channels=0)
+    with pytest.raises(ValueError, match="compute_vertex"):
+        FFLVectorizer(seg_channels=1, compute_vertex=True)
+    model = FFLVectorizer(backbone="unet_small", seg_channels=1)
+    pred = model.forward_raw(torch.randn(1, 3, 64, 64))
+    vectors = VectorCollection([PolygonFeature(box(10, 10, 45, 45))])
+    losses = model.compute_loss(pred, {"vectors": [vectors]})
+    assert "seg_interior_crossfield" in losses
+    assert "seg_edge_crossfield" not in losses and "seg_edge_interior" not in losses
+    assert torch.isfinite(losses["loss"])
+    losses["loss"].backward()
+    assert torch.isfinite(model.heads.seg_head.block[3].weight.grad).all()
 
 
 def test_official_resnet_odd_tile_dynamic_export(tmp_path):

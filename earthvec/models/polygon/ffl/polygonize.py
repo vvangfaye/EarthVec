@@ -747,7 +747,10 @@ _METHODS = {"simple": polygonize_simple, "acm": polygonize_acm, "asm": polygoniz
 
 @POSTPROCESSORS.register("ffl_polygonizer")
 class FFLPolygonizer:
-    """Callable ``(seg [C, H, W], crossfield [4, H, W] | None) -> [(Polygon, score)]``.
+    """Polygonize an interior map [H, W] or segmentation channels [C, H, W].
+
+    Channel zero is the interior probability. ASM derives edges from the interior
+    gradient when no predicted edge channel is available.
 
     Args:
         method: ``"simple"``, ``"acm"`` or ``"asm"``.
@@ -780,8 +783,8 @@ class FFLPolygonizer:
 
     def __call__(self, seg: np.ndarray, crossfield: Optional[np.ndarray] = None) -> List[PolyScore]:
         seg = np.asarray(seg, dtype=np.float64)
-        if seg.ndim == 2:
-            seg = seg[None]
+        if seg.ndim not in (2, 3) or (seg.ndim == 3 and not seg.shape[0]):
+            raise ValueError("Expected interior [H, W] or segmentation [C, H, W] with C >= 1")
         cf = None if crossfield is None else np.asarray(crossfield, dtype=np.float64)
         return _METHODS[self.method](seg, cf, **self.kwargs)
 

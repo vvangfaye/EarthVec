@@ -59,6 +59,17 @@ class ResNetDecoder(nn.Module):
         return self.dropout(self.dec1(x))
 
 
+def infer_seg_channels(state):
+    """Read the output width of Lydorn's seg_module.3 after key conversion."""
+    key = "heads.seg_head.block.3.weight"
+    if key not in state:
+        raise RuntimeError("Missing segmentation head weight seg_module.3.weight")
+    weight = state[key]
+    if weight.ndim != 4 or weight.shape[0] not in (1, 2):
+        raise RuntimeError(f"size mismatch for {key}: expected 1 or 2 output channels, got {tuple(weight.shape)}")
+    return weight.shape[0]
+
+
 def convert_weights(state):
     """Flatten torchvision's segmentation wrapper and coalesce shared ResNet aliases."""
     result = {}
