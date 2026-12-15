@@ -140,7 +140,16 @@ def test_sat_paper_config(city):
     assert cfg.data.tile_size == cfg.infer.tile_size == 352
     assert model.target_stride == encoder.target_stride == 1
     assert encoder.max_edge_len == model.max_edge_len == 25
+    assert (model.vertex_threshold, model.edge_threshold) == (0.008, 0.08)
     assert sum(p.numel() for p in model.parameters()) == 55282231
+
+    # A road with 1% vertex peaks and 10% reciprocal edges should survive decoding.
+    graph = (np.array([[4., 8.], [24., 8.]]), np.array([[0, 1]]))
+    gte = encode_gte(graph, 32, 32, gte_mode=MODE, node_spacing=20, max_edge_len=25)["gte"]
+    gte[0] = torch.logit(gte[0] * .01, eps=1e-6)
+    gte[1::3] = torch.logit(gte[1::3] * .1, eps=1e-6)
+    decoded = model.postprocess({"gte": gte[None]})[0]
+    assert len(decoded) == 1 and len(decoded[0].edges) == 1
 
 
 def test_sat_dynamic_onnx(tmp_path):

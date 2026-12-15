@@ -8,8 +8,9 @@ model:
   target_stride: 1
   max_degree: 6
   max_edge_len: 25.0
-  vertex_threshold: 0.5
-  edge_threshold: 0.5
+  # Sparse 1-pixel GTE vertices yield low BCE probabilities. Calibrated on both validation splits.
+  vertex_threshold: 0.008
+  edge_threshold: 0.08
   nms_radius: 2
   match_radius: 15.0
   angle_weight: 100.0

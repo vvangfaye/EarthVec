@@ -223,6 +223,15 @@ def cmd_train(args: argparse.Namespace) -> int:
         from earthvec.metrics.evaluator import make_model_evaluator
 
         evaluator = make_model_evaluator(model.task_type, list(eval_cfg.metrics))
+    if os.name == "posix" and tcfg.get("num_workers", 4) > 0:
+        import torch.multiprocessing as mp
+
+        # Ragged targets share many tensor storages across train and validation workers.
+        # Avoid holding a file descriptor open for every shared storage.
+        try:
+            mp.set_sharing_strategy("file_system")
+        except (RuntimeError, AssertionError) as exc:
+            logger.warning("Cannot enable file_system tensor sharing, keeping the current strategy: %s", exc)
     trainer = Trainer(
         model,
         train_ds,

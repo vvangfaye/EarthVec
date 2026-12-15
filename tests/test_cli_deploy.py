@@ -50,6 +50,43 @@ def _write_cfg(tmp_path, geo_scene, **extra):
     return str(p)
 
 
+@pytest.mark.parametrize("platform, workers, error", [
+    ("posix", None, None),  # Trainer defaults to four workers.
+    ("posix", 8, None),
+    ("posix", 0, None),
+    ("posix", 8, RuntimeError),
+    ("posix", 8, AssertionError),
+    ("nt", 8, None),
+])
+def test_cli_train_tensor_sharing(tmp_path, geo_scene, monkeypatch, platform, workers, error):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import torch.multiprocessing as mp
+
+    cfg = _write_cfg(tmp_path, geo_scene, train={"epochs": 1}, eval={})
+    events = []
+
+    def share(strategy):
+        events.append(strategy)
+        if error:
+            raise error("strategy unavailable")
+
+    def trainer(*args, **kwargs):
+        events.append(("trainer", kwargs.get("num_workers", 4)))
+        return Mock(is_main=False)
+
+    monkeypatch.setattr("earthvec.cli.os", SimpleNamespace(name=platform, path=os.path))
+    monkeypatch.setattr(mp, "set_sharing_strategy", share)
+    monkeypatch.setattr("earthvec.engine.trainer.Trainer", trainer)
+    args = ["train", "-c", cfg, "--device", "cpu"]
+    if workers is not None:
+        args.extend(["--override", f"train.num_workers={workers}"])
+    assert main(args) == 0
+    expected = ["file_system"] if platform == "posix" and workers != 0 else []
+    assert events == [*expected, ("trainer", 4 if workers is None else workers)]
+
+
 def test_cli_full_workflow(tmp_path, geo_scene, capsys):
     cfg = _write_cfg(tmp_path, geo_scene)
     work = str(tmp_path / "run")
