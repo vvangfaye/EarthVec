@@ -550,6 +550,7 @@ def test_polybuilding_paper_config(dataset):
     assert cfg.model.pretrained and cfg.train.phase1_epochs == 100 and cfg.train.epochs == 150
     model = build_model(dict(cfg.model.to_dict(), pretrained=False))
     assert model.architecture == "deformable"
+    assert model.corner_nms and (model.score_threshold, model.corner_threshold) == (0.10, 0.05)
     assert model.num_queries == 300 and model.num_vertices == build_encoder(cfg.encoder.to_dict()).num_vertices == 96
     assert len(model.transformer.encoder) == len(model.transformer.decoder) == 6
     assert cfg.infer.tile_size == 320 and cfg.data.train.type == dataset

@@ -13,6 +13,10 @@ model:
   num_sampling_points: 4
   dim_feedforward: 1024
   aux_loss: true
+  score_threshold: 0.10
+  # Sparse corners among 96 vertices peak at 0.10–0.30 with unweighted BCE.
+  # A 0.5 cutoff drops >99% of polygons. For all 96 vertices, set corner_nms: false and corner_threshold: 0.0.
+  corner_threshold: 0.05
   corner_nms: true
   training_phase: 1
   loss_weights: {class: 2.0, bbox: 5.0, giou: 2.0, coords: 5.0, corner: 1.0}

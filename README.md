@@ -178,13 +178,13 @@ hisup = HiSupVectorizer(backbone="hrnet48").load_checkpoint("crowdai_hrnet48_e10
 
 | Method | Dataset / YAML | Architecture | Parameters | Checkpoint loader |
 | :--- | :--- | :--- | ---: | :--- |
-| HiSup | [CrowdAI](configs/polygon/hisup_crowdai.yaml) · [Inria](configs/polygon/hisup_inria.yaml) | HRNet-W48 | 74.29M | `HiSupVectorizer.from_official(dataset)` |
-| FFL | [CrowdAI](configs/polygon/ffl_crowdai.yaml) / [Inria](configs/polygon/ffl_inria_unet16.yaml) | UResNet101 / UNet16 | 74.64M / 1.97M | `FFLVectorizer.from_official(path)` |
+| HiSup | [CrowdAI](configs/polygon/hisup_crowdai.yaml) · [Inria](configs/polygon/hisup_inria.yaml) | HRNetV2-W48 | 74.29M | `HiSupVectorizer.from_official(dataset)` |
+| FFL | [CrowdAI](configs/polygon/ffl_crowdai.yaml) / [Inria](configs/polygon/ffl_inria_unet16.yaml) | UResNet-101 / UNet16 | 74.64M / 1.97M | `FFLVectorizer.from_official(path)` |
 | HoliTracer | [WHU](configs/polygon/holitracer_whubuilding.yaml) · [GLH](configs/polygon/holitracer_glhwater.yaml) · [VHR](configs/polygon/holitracer_vhrroad.yaml) | 2 × Swin-L | 506.97M | `load_legacy_holitracer_checkpoint(seg_path, tracer_path)` |
 | PolyWorld | [CrowdAI](configs/polygon/polyworld_crowdai_paper.yaml) | R2U-Net | 39.44M | `PolyWorldVectorizer.from_official(directory)` |
-| PolyBuilding | [CrowdAI](configs/polygon/polybuilding_crowdai_paper.yaml) · [Inria](configs/polygon/polybuilding_inria_paper.yaml) | 4-scale Deformable DETR | 40.44M | `load_state_dict` (EarthVec-trained) |
+| PolyBuilding | [CrowdAI](configs/polygon/polybuilding_crowdai_paper.yaml) · [Inria](configs/polygon/polybuilding_inria_paper.yaml) | ResNet-50 · 4-scale Deformable DETR | 40.44M | `load_state_dict` (EarthVec-trained) |
 | Sat2Graph | [CityScale](configs/line/sat2graph_cityscale_paper.yaml) · [SpaceNet](configs/line/sat2graph_spacenet_paper.yaml) | DLA · 19ch GTE | 55.28M | `load_state_dict` (EarthVec-trained) |
-| SAM-Road | [CityScale](configs/line/sam_road_cityscale_paper.yaml) / [SpaceNet](configs/line/sam_road_spacenet_paper.yaml) | `sam_vit_b` (512 / 256 px) | 87.82M / 87.21M | `SAMRoadVectorizer.from_official(path)` · `load_sam_backbone(path)` (encoder only) |
+| SAM-Road | [CityScale](configs/line/sam_road_cityscale_paper.yaml) / [SpaceNet](configs/line/sam_road_spacenet_paper.yaml) | SAM ViT-B · `sam_vit_b` (512 / 256 px) | 87.82M / 87.21M | `SAMRoadVectorizer.from_official(path)` · `load_sam_backbone(path)` (encoder only) |
 
 The [registry](tools/reproduce/paper_registry.py) lists published targets for reference. To measure a model, supply the matching labeled split and weights. Run the [evaluation tools](tools/reproduce/README.md) from the repository root.
 
@@ -199,25 +199,49 @@ python tools/reproduce/eval_paper.py --paper holitracer --dataset whu_building -
 
 On large Linux hosts with fragmented memory, try `export NUMPY_MADVISE_HUGEPAGE=0` before starting Python if transparent huge pages cause latency spikes with NumPy 2.x.
 
-#### Full benchmarks with official weights
+#### Six papers evaluated on full datasets · 2026-12-16
 
-Measured on 2026-12-14. CrowdAI `val` covers **60,317 images and 515,364 buildings**. The last column lists published scores in the same metric order.
+HiSup, PolyWorld, FFL and SAM-Road used official PyTorch weights. We trained Sat2Graph and PolyBuilding in EarthVec on two RTX 6000 Ada GPUs without task-specific checkpoints. Full-dataset scores are percentages.
 
-| Method | Full split | Metrics (%) | Measured | Paper |
+**Building footprints** · CrowdAI `val` contains 60,317 images and 515,364 annotated buildings. Inria `val` covers 25 scenes. FFL used UResNet-101 on both datasets.
+
+| Method | Validation split and protocol | Metrics | EarthVec | Paper |
 | :--- | :--- | :--- | :--- | :--- |
-| HiSup (ISPRS 2023) | CrowdAI `val` | AP / AP50 / AP75 | 79.25 / 91.44 / 85.03 | 79.4 / 92.7 / 85.3 |
-| HiSup | Inria `val` · 25 scenes | Pixel IoU / Acc | 79.43 / 96.89 | — |
-| PolyWorld (CVPR 2022) | CrowdAI `val` · batch BN, B=6 | AP / AP50 / AP75 | 66.27 / 88.94 / 73.35 | 63.3 / 88.6 / 70.5 |
-| FFL (CVPR 2021) | CrowdAI `val` · `simple` | AP / AP50 / AP75 | 61.61 / 87.16 / 71.25 | 61.3 / — / — |
-| FFL | Inria `val` · 25 scenes | Polygon IoU / Acc | 76.63 / 96.18 | — |
-| SAM-Road (CVPRW 2024) | CityScale `test` · 27 scenes | APLS (Go) / TOPO-F1 / Buffer-F1 | 65.19 / 80.20 / 82.40 | 68.37 / — / — |
-| SAM-Road | SpaceNet 1 m `test` · 382 scenes | APLS (Go) / TOPO-F1 / Buffer-F1 | 68.65 / 80.71 / 81.16 | 71.64 / 81.14 / — |
+| HiSup (ISPRS 2023) | CrowdAI | AP / AP50 / AP75 | **79.25 / 91.44 / 85.03** | 79.4 / 92.7 / 85.3 |
+| HiSup | Inria | Pixel IoU / F1 / Acc | **79.43 / 88.53 / 96.89** | — |
+| PolyWorld (CVPR 2022) | CrowdAI · `.train()` BN, B=6 | AP / AP50 / AP75 | **66.27 / 88.94 / 73.35** | 63.3 / 88.6 / 70.5 |
+| FFL (CVPR 2021) | CrowdAI · `simple` | AP / AP50 / AP75 | **61.61 / 87.16 / 71.25** | 61.3 / — / — |
+| FFL | Inria · 1-channel EDT fusion | Polygon IoU / F1 / Acc | **76.63 / 86.77 / 96.18** | — |
+| PolyBuilding (ISPRS 2023) | CrowdAI · 96-vertex boundary | AP / AP50 / AP75 | **58.47 / 92.76 / 68.97** | 78.7 / 96.3 / 89.2 |
+| PolyBuilding | CrowdAI · 1D corner NMS | AP / AP50 / AP75 | **49.46 / 89.04 / 53.08** | 78.7 / 96.3 / 89.2 |
 
-**SAM-Road** used two-pass `sam_road_scene()` with `--patches-per-edge 16` on both splits. The table uses the Go convention for APLS. EarthVec's harmonic aggregation gave **61.26%** on CityScale and **61.65%** on SpaceNet for the same predictions.
+**PolyBuilding** · Both rows use the same checkpoint. The YAML defaults use 1D corner NMS with `score_threshold=0.10` and `corner_threshold=0.05`. For the full boundary, set `score_threshold=0.05`, `corner_threshold=0.0` and `corner_nms=false`.
 
-**Separate CrowdAI samples** · On `val-small` (1,820 images), HiSup scored PoLiS 0.697 px, CIoU 88.29% and N-ratio 1.023. PolyWorld scored PoLiS 0.929 px, CIoU 86.78% and MTA 30.85°. On a 200-image sample, FFL `acm` scored AP 61.72%, CIoU 72.22% and MTA 33.30°.
+We trained PolyBuilding on the full CrowdAI training set (280k images) using DDP and an ImageNet-pretrained ResNet-50. We ran 20 epochs for boundaries and 10 for corner refinement. The full boundary reached 92.76% AP50, but precision fell at IoU 0.85–0.95. Likely contributors to the AP gap include the shorter schedule (30 vs. 150 epochs), a fixed reference per query without iterative box or vertex refinement across decoder layers, and a single-query corner head trained with unweighted BCE.
 
-**Training required** · Sat2Graph and PolyBuilding have no public official PyTorch checkpoints. The paper configs train Sat2Graph from scratch and initialize PolyBuilding with an ImageNet-pretrained ResNet-50. PolyBuilding switches automatically from 100 boundary epochs to 50 corner-refinement epochs. Both methods save `best.pt` and `last.pt` for `eval_paper.py --checkpoint`.
+**Road networks** · Full `test` splits. Go-style APLS and EarthVec harmonic APLS use the same predictions. The paper column reports APLS.
+
+| Method | Test split | Go-style APLS | EarthVec APLS | TOPO-F1 | Buffer-F1 | Paper APLS |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| SAM-Road (CVPRW 2024) | CityScale · 27 scenes | **65.19** | 61.26 | 80.20 | 82.40 | 68.37 |
+| SAM-Road | SpaceNet 1 m · 382 scenes | **68.65** | 61.65 | 80.71 | 81.16 | 71.6 |
+| Sat2Graph (ECCV 2020) | SpaceNet 1 m · 382 scenes | **69.31** | 63.14 | 75.36 | 81.16 | 64.43 |
+| Sat2Graph | CityScale · 27 scenes | **63.25** | 58.37 | 73.86 | 81.10 | 63.14 |
+
+- **SAM-Road** used two-pass `sam_road_scene()` with `--patches-per-edge 16` on both datasets. The released CityScale split has 27 test scenes. The SAM-Road paper reports 29.
+- **Sat2Graph** trained from scratch for 250 epochs on SpaceNet and 180 on CityScale. With `vertex_threshold=0.008` and `edge_threshold=0.08`, Go-style APLS differed from the published values by **+4.88** and **+0.11 percentage points**, respectively. The SpaceNet run processed all 382 scenes and the Go-style scorer included 380.
+
+**CrowdAI subsets** · `val-small` contains 1,820 images. FFL `acm` used a separate 200-image sample. A dash means the metric is omitted.
+
+| Method | AP (%) | IoU (%) | PoLiS (px) | CIoU (%) | MTA (°) | N-ratio |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| HiSup | — | — | 0.697 | 88.29 | 31.54 | 1.023 |
+| PolyWorld | — | — | 0.929 | 86.78 | 30.85 | 0.899 |
+| FFL · `acm` | 61.72 | — | 1.935 | 72.22 | 33.30 | — |
+| PolyBuilding · 96-vertex boundary | 57.70 | 77.14 | 2.61 | — | — | — |
+| PolyBuilding · 1D corner NMS | — | 76.52 | 2.87 | 54.77 | 42.18 | 1.84 |
+
+**HoliTracer (ICCV 2025)** · All 6/6 official checkpoints loaded with `strict=True`. We verified [two representative WHU-Building scenes](#whu-spot-check) end to end. The full 40-scene evaluation was outside the scope of this run.
 
 ---
 
@@ -345,6 +369,8 @@ trt = ORTPredictor(
 | `ffl_crowdai` | 300 × 300 | 6.83 | 8.72 |
 | `sam_road_cityscale_paper` | 512 × 512 | 7.80 | 14.67 |
 | `polybuilding_crowdai_paper` | 320 × 320 | 14.79 | 10.23 |
+
+<a id="whu-spot-check"></a>
 
 ### HoliTracer (ICCV 2025) on WHU-Building
 
