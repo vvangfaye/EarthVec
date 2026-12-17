@@ -85,12 +85,12 @@ def test_top_level_lazy_exports_and_registry():
     assert ev.build_dataset is build_dataset
 
 
-@pytest.mark.parametrize("filename", ["README.md", "README_zh-CN.md"])
-def test_readme_relative_links_and_anchors(filename):
+@pytest.mark.parametrize("filename", ["README.md", "README_zh-CN.md", "docs/GUIDE.md", "docs/BENCHMARKS.md"])
+def test_documentation_relative_links_and_anchors(filename):
     root = Path(__file__).resolve().parents[1]
     path = root / filename
     text = path.read_text(encoding="utf-8")
-    links = re.findall(r'\]\(([^)]+)\)|(?:href|src)=["\']([^"\']+)["\']', text)
+    links = re.findall(r'\]\(([^)]+)\)|(?:href|src|srcset)=["\']([^"\']+)["\']', text)
     for markdown_link, html_link in links:
         link = urlsplit(markdown_link or html_link)
         if link.scheme or link.netloc:
@@ -106,7 +106,7 @@ def test_readme_relative_links_and_anchors(filename):
             assert unquote(link.fragment) in anchors, f"{filename}: missing anchor {link.fragment}"
 
 
-@pytest.mark.parametrize("filename", ["README.md", "README_zh-CN.md", "docs/source/datasets.md"])
+@pytest.mark.parametrize("filename", ["docs/GUIDE.md", "docs/source/datasets.md"])
 def test_documentation_lists_all_registered_datasets(filename):
     text = (Path(__file__).resolve().parents[1] / filename).read_text(encoding="utf-8")
     names = set(re.findall(r"`([a-z0-9_]+)`", text))
